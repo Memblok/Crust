@@ -83,7 +83,7 @@ impl RdpClient {
 
     /// Open a new tab with `url`.
     pub fn new_target(&self, url: &str) -> Result<RdpTarget, String> {
-        let body: String = ureq::get(&format!("{}/json/new?{}", self.base, url))
+        let body: String = ureq::get(&format!("{}/json/new?{}", self.base, encode_query_component(url)))
             .timeout(Duration::from_secs(5))
             .call()
             .map_err(|e| format!("cannot open new tab: {e}"))?
@@ -102,6 +102,31 @@ impl RdpClient {
             url: resp["url"].as_str().unwrap_or(url).to_string(),
             r#type: resp["type"].as_str().unwrap_or("page").to_string(),
         })
+    }
+}
+
+fn encode_query_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push('%');
+                out.push(hex_upper(b >> 4));
+                out.push(hex_upper(b & 0x0f));
+            }
+        }
+    }
+    out
+}
+
+fn hex_upper(nibble: u8) -> char {
+    match nibble {
+        0..=9 => (b'0' + nibble) as char,
+        10..=15 => (b'A' + (nibble - 10)) as char,
+        _ => '0',
     }
 }
 
@@ -155,5 +180,14 @@ mod tests {
             remote_debugging_port: 9222,
         };
         assert_eq!(e.name(), "gecko");
+    }
+
+    #[test]
+    fn new_target_query_encodes_full_url() {
+        let url = "https://example.com/page?x=1&y=2#frag";
+        assert_eq!(
+            encode_query_component(url),
+            "https%3A%2F%2Fexample.com%2Fpage%3Fx%3D1%26y%3D2%23frag"
+        );
     }
 }

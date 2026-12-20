@@ -32,9 +32,9 @@ fn workspaces_path() -> PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Double-click / no args: start the local dashboard so the user sees progress.
+    // Double-click / no args: open native GUI window.
     if args.is_empty() {
-        return match serve_default() {
+        return match gui_cmd(&[]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => { eprintln!("crust: {err}"); ExitCode::FAILURE }
         };
@@ -48,17 +48,6 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve_default() -> Result<(), String> {
-    let shell_path = resolve_shell_path()?;
-    let settings = Settings::load(&settings_path());
-    server::serve(server::Config {
-        shell_path,
-        settings_path: settings_path(),
-        state_path: state_path(),
-        port: 9223,
-        rdp_port: settings.remote_debugging_port,
-    })
-}
 
 fn resolve_shell_path() -> Result<PathBuf, String> {
     if let Ok(exe) = std::env::current_exe() {
@@ -81,6 +70,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "workspace" => workspace_cmd(rest),
         "session" => session_cmd(rest),
         "serve" => serve_cmd(rest),
+        "gui" => gui_cmd(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -90,6 +80,9 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 const USAGE: &str = "usage:
+  crust
+  crust gui [--port <n>]
+  crust serve [--shell <path>] [--port <n>]
   crust settings show
   crust settings get <key>
   crust settings set <key> <value>
@@ -102,8 +95,7 @@ const USAGE: &str = "usage:
   crust workspace list
   crust workspace new <name>
   crust session save
-  crust session load
-  crust serve [--shell <path>] [--port <n>]";
+  crust session load";
 
 fn settings_cmd(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -142,18 +134,33 @@ fn open_cmd(args: &[String]) -> Result<(), String> {
         UrlbarTarget::Search(query) => features::search_url(&query, &s.search_template),
     };
 
-    state.open_tab(&url, "default");
-    state.record_visit(&url);
-    state.save(&state_path()).map_err(|e| e.to_string())?;
-
     let gecko = GeckoEngine {
         binary: s.engine_path.clone(),
         remote_debugging_port: s.remote_debugging_port,
     };
-    match gecko.launch(&url, &s.profile_dir) {
-        Ok(pid) => println!("launched {} engine (pid {pid}): {url}", gecko.name()),
-        // Engine missing: still record the tab, report honestly.
-        Err(e) => println!("tab opened, engine not launched: {e}"),
+    let rdp = gecko.rdp();
+    match rdp.new_target(&url) {
+        Ok(t) => {
+            let id = state.open_tab(&url, "default");
+            state.set_engine_id(id, &t.id);
+            state.record_visit(&url);
+            state.save(&state_path()).map_err(|e| e.to_string())?;
+            println!("opened in running engine: {}", t.url);
+        }
+        Err(_) => match gecko.launch(&url, &s.profile_dir) {
+            Ok(pid) => {
+                let id = state.open_tab(&url, "default");
+                state.record_visit(&url);
+                state.save(&state_path()).map_err(|e| e.to_string())?;
+                println!("launched {} engine (pid {pid}) for tab {id}: {url}", gecko.name());
+            }
+            Err(e) => {
+                let id = state.open_tab(&url, "default");
+                state.record_visit(&url);
+                state.save(&state_path()).map_err(|e| e.to_string())?;
+                println!("tab {id} recorded, engine not launched: {e}");
+            }
+        },
     }
     Ok(())
 }
@@ -344,7 +351,63 @@ fn serve_cmd(args: &[String]) -> Result<(), String> {
         state_path: state_path(),
         port,
         rdp_port: settings.remote_debugging_port,
+        open_browser: true,
     })
+}
+
+fn gui_cmd(args: &[String]) -> Result<(), String> {
+    let mut port: u16 = 9223;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                i += 1;
+                let p = args.get(i).ok_or("missing number after --port")?;
+                port = p.parse().map_err(|_| format!("'{p}' is not a port number"))?;
+            }
+            other => return Err(format!("unknown gui argument '{other}'")),
+        }
+        i += 1;
+    }
+    let shell_path = resolve_shell_path()?;
+    let settings = Settings::load(&settings_path());
+    let handle = server::start(server::Config {
+        shell_path,
+        settings_path: settings_path(),
+        state_path: state_path(),
+        port,
+        rdp_port: settings.remote_debugging_port,
+        open_browser: false,
+    })?;
+    launch_gui_window(&handle.url)?;
+    handle.stop();
+    Ok(())
+}
+
+fn launch_gui_window(url: &str) -> Result<(), String> {
+    use tao::event::{Event, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::window::WindowBuilder;
+    use wry::WebViewBuilder;
+
+    let event_loop = EventLoop::new();
+    let window = WindowBuilder::new()
+        .with_title("crust")
+        .with_inner_size(tao::dpi::LogicalSize::new(1180.0, 760.0))
+        .build(&event_loop)
+        .map_err(|e| format!("cannot create window: {e}"))?;
+
+    let _webview = WebViewBuilder::new(&window)
+        .with_url(url)
+        .build()
+        .map_err(|e| format!("cannot create webview: {e}"))?;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+            *control_flow = ControlFlow::Exit;
+        }
+    });
 }
 
 fn load_workspaces() -> Workspaces {

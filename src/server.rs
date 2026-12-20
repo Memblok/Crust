@@ -1,10 +1,11 @@
-﻿use crate::engine::{Engine, GeckoEngine, RdpClient};
+use crate::engine::{Engine, GeckoEngine, RdpClient};
 use crate::features::{classify, search_url, BrowserState, UrlbarTarget};
 use crate::settings::Settings;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct Config {
     pub shell_path: PathBuf,
@@ -12,38 +13,77 @@ pub struct Config {
     pub state_path: PathBuf,
     pub port: u16,
     pub rdp_port: u16,
+    pub open_browser: bool,
+}
+
+pub struct ServerHandle {
+    pub url: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl ServerHandle {
+    pub fn stop(&self) { self.stop.store(true, Ordering::Relaxed); }
+}
+
+pub fn start(cfg: Config) -> Result<ServerHandle, String> {
+    let shell = std::fs::read_to_string(&cfg.shell_path)
+        .map_err(|e| format!("cannot read shell {}: {e}", cfg.shell_path.display()))?;
+    let listener = bind_port(cfg.port)?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let url = format!("http://127.0.0.1:{port}/");
+    println!("crust shell: {url}  (Ctrl+C to stop)");
+
+    if cfg.open_browser {
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = Arc::clone(&stop);
+    let shell = Arc::new(shell);
+    let cfg = Arc::new(Config { port, ..cfg });
+    let cfg = Arc::new(cfg);
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        while !stop2.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let shell = Arc::clone(&shell);
+                    let cfg = Arc::clone(&cfg);
+                    std::thread::spawn(move || {
+                        if let Err(e) = respond(stream, &shell, &cfg) {
+                            eprintln!("crust: request error: {e}");
+                        }
+                    });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => {
+                    eprintln!("crust: accept error: {e}");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    });
+    Ok(ServerHandle { url, stop })
 }
 
 pub fn serve(cfg: Config) -> Result<(), String> {
-    let shell = std::fs::read_to_string(&cfg.shell_path)
-        .map_err(|e| format!("cannot read shell {}: {e}", cfg.shell_path.display()))?;
-    let listener = TcpListener::bind(("127.0.0.1", cfg.port))
-        .map_err(|e| format!("cannot bind 127.0.0.1:{}: {e}", cfg.port))?;
-    let url = format!("http://127.0.0.1:{}/", cfg.port);
-    println!("crust shell: {url}  (Ctrl+C to stop)");
+    let handle = start(cfg)?;
+    // block forever (Ctrl+C exits process)
+    println!("Press Ctrl+C to stop.");
+    loop { std::thread::sleep(std::time::Duration::from_secs(3600)); let _ = &handle; }
+}
 
-    // Open the dashboard in the default browser so double-clicking crust.exe shows progress.
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .spawn();
-
-    let shell = Arc::new(shell);
-    let cfg = Arc::new(cfg);
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => {
-                let shell = Arc::clone(&shell);
-                let cfg = Arc::clone(&cfg);
-                std::thread::spawn(move || {
-                    if let Err(e) = respond(stream, &shell, &cfg) {
-                        eprintln!("crust: request error: {e}");
-                    }
-                });
-            }
-            Err(e) => eprintln!("crust: accept error: {e}"),
-        }
+fn bind_port(preferred: u16) -> Result<TcpListener, String> {
+    // try preferred, then a few nearby ports
+    let mut candidates = vec![preferred];
+    for p in preferred+1..=preferred+10 { candidates.push(p); }
+    if preferred != 9223 { candidates.push(9223); }
+    for p in candidates {
+        if let Ok(l) = TcpListener::bind(("127.0.0.1", p)) { return Ok(l); }
     }
-    Ok(())
+    TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("cannot bind local port: {e}"))
 }
 
 fn respond(mut stream: TcpStream, shell: &str, cfg: &Config) -> Result<(), String> {
@@ -62,7 +102,7 @@ fn respond(mut stream: TcpStream, shell: &str, cfg: &Config) -> Result<(), Strin
         _ => "",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: http://127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: http://127.0.0.1:{}\r\nConnection: close\r\n\r\n",
         payload.len(), cfg.port
     );
     stream
@@ -84,18 +124,10 @@ struct Request {
 
 fn guard_request(req: &Request, port: u16) -> Option<(u16, &'static str, String)> {
     if !host_is_local(&req.host, port) || !origin_is_allowed(&req.origin, port) {
-        return Some((
-            403,
-            "application/json",
-            err_json("request is not from the local shell"),
-        ));
+        return Some((403, "application/json", err_json("request is not from the local shell")));
     }
     if req.method == "POST" && !is_json(&req.content_type) {
-        return Some((
-            415,
-            "application/json",
-            err_json("Content-Type must be application/json"),
-        ));
+        return Some((415, "application/json", err_json("Content-Type must be application/json")));
     }
     None
 }
@@ -127,17 +159,11 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break pos; }
         let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("connection closed before headers".to_string());
-        }
+        if n == 0 { return Err("connection closed before headers".to_string()); }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > 64 * 1024 {
-            return Err("request headers too large".to_string());
-        }
+        if buf.len() > 64 * 1024 { return Err("request headers too large".to_string()); }
     };
 
     let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
@@ -154,28 +180,19 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let v = v.trim();
-            if k.eq_ignore_ascii_case("content-length") {
-                content_length = v.parse().unwrap_or(0);
-            } else if k.eq_ignore_ascii_case("host") {
-                host = v.to_string();
-            } else if k.eq_ignore_ascii_case("origin") {
-                origin = v.to_string();
-            } else if k.eq_ignore_ascii_case("content-type") {
-                content_type = v.to_string();
-            }
+            if k.eq_ignore_ascii_case("content-length") { content_length = v.parse().unwrap_or(0); }
+            else if k.eq_ignore_ascii_case("host") { host = v.to_string(); }
+            else if k.eq_ignore_ascii_case("origin") { origin = v.to_string(); }
+            else if k.eq_ignore_ascii_case("content-type") { content_type = v.to_string(); }
         }
     }
 
     let mut body = buf[header_end + 4..].to_vec();
     while body.len() < content_length {
         let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
+        if n == 0 { break; }
         body.extend_from_slice(&chunk[..n]);
-        if body.len() > 1024 * 1024 {
-            return Err("request body too large".to_string());
-        }
+        if body.len() > 1024 * 1024 { return Err("request body too large".to_string()); }
     }
     body.truncate(content_length);
     Ok(Request { method, path, host, origin, content_type, body })

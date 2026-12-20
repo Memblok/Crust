@@ -7,5 +7,7 @@ description = "crust - a Rust browser shell around a Gecko engine"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tao = "0.30"
 toml = "0.8"
 ureq = "2"
+wry = "0.43"
