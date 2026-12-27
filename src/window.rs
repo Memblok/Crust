@@ -42,10 +42,27 @@ mod imp {
     use std::ffi::c_void;
 
     type Hwnd = *mut c_void;
+    type Handle = *mut c_void;
     type Bool = i32;
 
     const SW_MINIMIZE: i32 = 6;
     const WM_CLOSE: u32 = 0x0010;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
 
     #[link(name = "user32")]
     extern "system" {
@@ -60,9 +77,60 @@ mod imp {
         fn PostMessageW(hWnd: Hwnd, msg: u32, wParam: usize, lParam: isize) -> Bool;
     }
 
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> Handle;
+        fn Process32FirstW(hSnapshot: Handle, lppe: *mut ProcessEntry32W) -> Bool;
+        fn Process32NextW(hSnapshot: Handle, lppe: *mut ProcessEntry32W) -> Bool;
+        fn CloseHandle(hObject: Handle) -> Bool;
+    }
+
     struct Search {
-        pid: u32,
+        pids: Vec<u32>,
         hwnd: isize,
+    }
+
+    /// All PIDs in the host process tree. Firefox's launcher spawns the browser
+    /// process that actually owns the visible window, so matching only the
+    /// spawned PID misses it.
+    pub fn descendant_pids(root: u32) -> Vec<u32> {
+        let mut pids = vec![root];
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+            return pids;
+        }
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0; 260],
+        };
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        unsafe {
+            let mut ok = Process32FirstW(snapshot, &mut entry);
+            while ok != 0 {
+                pairs.push((entry.th32_process_id, entry.th32_parent_process_id));
+                ok = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+        }
+        let mut i = 0;
+        while i < pids.len() {
+            let parent = pids[i];
+            for &(pid, ppid) in &pairs {
+                if ppid == parent && !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+            i += 1;
+        }
+        pids
     }
 
     unsafe extern "system" fn find_main_window(hwnd: Hwnd, lparam: isize) -> Bool {
@@ -71,7 +139,10 @@ mod imp {
         GetWindowThreadProcessId(hwnd, &mut pid);
         // Firefox creates helper top-level windows; the visible titled one is
         // the host window the user sees.
-        if pid == search.pid && IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+        if search.pids.contains(&pid)
+            && IsWindowVisible(hwnd) != 0
+            && GetWindowTextLengthW(hwnd) > 0
+        {
             search.hwnd = hwnd as isize;
             return 0;
         }
@@ -82,7 +153,10 @@ mod imp {
         if pid == 0 {
             return std::ptr::null_mut();
         }
-        let mut search = Search { pid, hwnd: 0 };
+        let mut search = Search {
+            pids: descendant_pids(pid),
+            hwnd: 0,
+        };
         unsafe {
             EnumWindows(
                 Some(find_main_window),
@@ -140,5 +214,13 @@ mod tests {
         let window = HostWindow::new();
         assert!(window.minimize().is_err());
         assert!(window.close().is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn descendant_lookup_includes_root_process() {
+        let pid = std::process::id();
+        let pids = super::imp::descendant_pids(pid);
+        assert!(pids.contains(&pid));
     }
 }
