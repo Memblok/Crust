@@ -1,13 +1,13 @@
-﻿# Web-Rust — `crust`
+﻿# Web-Rust — `cjoxdu`
 
-`crust` is a Rust browser shell rendered by plain Gecko (Mozilla Firefox).
+`cjoxdu` is a Rust browser shell rendered by plain Gecko (Mozilla Firefox).
 It uses its own tab strip, workspaces, split view, command palette and settings
 dialog. It does not use WebView2, `wry`, `tao`, or Zen. Pages and browser input
 run through an installed Firefox binary over WebDriver BiDi.
 
 ```mermaid
 flowchart LR
-    A["crust.exe (Rust)"] -->|"localhost HTTP + JSON"| B["crust-shell.html<br/>in a Gecko window with hidden chrome"]
+    A["cjoxdu.exe (Rust)"] -->|"localhost HTTP + JSON"| B["crust-shell.html<br/>in a Gecko window with hidden chrome"]
     A -->|"WebDriver BiDi"| C["headless Firefox engine<br/>gecko-profile"]
     B -->|"viewport screenshots + input"| A
     A --> D["settings.toml / state.json"]
@@ -16,16 +16,16 @@ flowchart LR
 
 ## How the GUI runs
 
-`crust` and `crust gui` start three pieces:
+`cjoxdu` and `cjoxdu gui` start three pieces:
 
 1. A local HTTP server on `127.0.0.1` serves the embedded `crust-shell.html`
    and exposes the bridge API below.
 2. A headless Mozilla Firefox process (`--headless`) is the rendering engine.
    It uses `profile_dir` and `remote_debugging_port` (default `9222`), and
-   `crust` drives it through its WebDriver BiDi endpoint.
+   `cjoxdu` drives it through its WebDriver BiDi endpoint.
 3. A normal Mozilla Firefox window opens the local shell page. A separate
-   profile (`%LOCALAPPDATA%\crust\gecko-shell-profile`) with `userChrome.css`
-   hides Firefox's toolbars and sidebars so only the crust shell is visible.
+   profile (`%LOCALAPPDATA%\cjoxdu\gecko-shell-profile`) with `userChrome.css`
+   hides Firefox's toolbars and sidebars so only the cjoxdu shell is visible.
 
 The shell paints the active engine tab as a polled screenshot and forwards
 pointer, wheel and keyboard input to the headless engine. Tabs are owned by
@@ -42,10 +42,10 @@ sessions are ignored in served mode.
 | `src/server.rs` | Local HTTP server, request guard, shell bridge and tab/navigation/input routes |
 | `src/settings.rs` | Typed settings, TOML load/save, validated `set` |
 | `src/features.rs` | URL/search resolution and local tab/workspace state bookkeeping |
-| `crust-shell.html` | Browser UI, compiled into `crust.exe` with `include_str!` |
-| `assets/crust.ico` | Windows icon embedded by `build.rs` |
+| `crust-shell.html` | Browser UI, compiled into `cjoxdu.exe` with `include_str!` |
+| `assets/cjoxdu.ico` | Windows icon embedded by `build.rs` |
 
-Data lives in `%LOCALAPPDATA%\crust\`:
+Data lives in `%LOCALAPPDATA%\cjoxdu\`:
 
 - `settings.toml`, `state.json`, `workspaces.json` — configuration and CLI bookkeeping.
 - `gecko-profile\` — headless Gecko engine profile (cookies/cache/site storage).
@@ -55,22 +55,22 @@ Data lives in `%LOCALAPPDATA%\crust\`:
 ## Commands
 
 ```
-crust                                    hide-chrome Gecko window at home_url
-crust gui [--url <url or search text>]   hide-chrome Gecko window
-crust open <url or search text>          record visit and open the GUI at that address
-crust settings show
-crust settings get <key>
-crust settings set <key> <value>
-crust tab list
-crust tab new <url> [workspace]
-crust tab close <id>
-crust tab switch <id>
-crust workspace list | new <name>
-crust session save | load
-crust serve [--shell <path>] [--port <n>]   legacy shell/API dev server
+cjoxdu                                    hide-chrome Gecko window at home_url
+cjoxdu gui [--url <url or search text>]   hide-chrome Gecko window
+cjoxdu open <url or search text>          record visit and open the GUI at that address
+cjoxdu settings show
+cjoxdu settings get <key>
+cjoxdu settings set <key> <value>
+cjoxdu tab list
+cjoxdu tab new <url> [workspace]
+cjoxdu tab close <id>
+cjoxdu tab switch <id>
+cjoxdu workspace list | new <name>
+cjoxdu session save | load
+cjoxdu serve [--shell <path>] [--port <n>]   legacy shell/API dev server
 ```
 
-`crust settings`: `engine_path`, `profile_dir`, `remote_debugging_port`,
+`cjoxdu settings`: `engine_path`, `profile_dir`, `remote_debugging_port`,
 `search_template` (must contain `{}`), `home_url`, `theme_mode`
 (`dark`/`light`/`system`), `theme_accent`, `compact_mode`, `font_size`,
 `vertical_tabs`, `workspaces_enabled`, `show_tab_previews`,
@@ -86,7 +86,7 @@ Used live:
 - `search_template` - used when address-bar input is search text; defaults to
   Brave Search (`https://search.brave.com/search?q={}`).
 - `theme_accent` — CSS accent color applied by the shell.
-- `override_page_shortcuts` — lets crust capture page shortcuts listed in the shell.
+- `override_page_shortcuts` — lets cjoxdu capture page shortcuts listed in the shell.
 
 The remaining settings are stored and editable but do not change the running
 shell yet.
@@ -109,13 +109,13 @@ shell yet.
   UI, navigates the initial blank engine tab to the requested URL, and closes
   extra startup tabs.
 
-## Dev server: `crust serve` + API
+## Dev server: `cjoxdu serve` + API
 
 ```
-crust serve --shell ..\..\agent-085aeeba-81a9-462a-bc66-e3673e0aeaa6\crust-shell.html
+cjoxdu serve --shell ..\..\agent-085aeeba-81a9-462a-bc66-e3673e0aeaa6\crust-shell.html
 ```
 
-`crust serve` serves the shell (embedded by default, or `--shell <path>`) on
+`cjoxdu serve` serves the shell (embedded by default, or `--shell <path>`) on
 `http://127.0.0.1:9223/` (or the next free port) and opens it in the default
 browser. It does not launch an engine by itself; it connects to a Gecko remote
 agent on `remote_debugging_port` when one is available. If you open a page and
@@ -156,7 +156,7 @@ npm test -- --reporter=line
 
 `tests/engine-served.spec.ts` tests the served shell against a mocked API
 (including ignoring stale sessions and dropping seed tabs);
-`tests/crust.spec.ts` tests the offline `file://` shell fallback.
+`tests/cjoxdu.spec.ts` tests the offline `file://` shell fallback.
 
 ## Honest limits
 
@@ -178,11 +178,11 @@ npm test -- --reporter=line
 - `remote_debugging_port` can serve one local engine. A second launch fails
   while that port is in use.
 - Live tabs belong to the headless engine and are not restored across launches.
-  `crust tab ...`, `workspace ...` and `session ...` edit `state.json` /
+  `cjoxdu tab ...`, `workspace ...` and `session ...` edit `state.json` /
   `workspaces.json` bookkeeping only; they do not control live tabs.
 - Shell workspaces, split layout and added tabs live for the session only.
   History, bookmarks, downloads panel, find-in-page and profile management UI
   are not implemented.
-- `crust serve` dev mode opens the shell in your default browser, not in the
+- `cjoxdu serve` dev mode opens the shell in your default browser, not in the
   hide-chrome host window. Its page rendering has the same screenshot/input
   limits.
