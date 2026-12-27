@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>C J O X D U — browser shell</title>
+<title>Cross — browser shell</title>
 <style>
-/* C J O X D U — browser shell
+/* Cross — browser shell
    Character: calm, exact, a little warm.
    World: darkroom instrument panel, graphite surfaces, one ember accent.
    Tokens follow three layers: primitive -> semantic -> component. */
@@ -1168,12 +1168,12 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
 
   <aside id="sidebar" aria-label="Workspaces and tabs">
     <div id="sidebar-header">
-      <button class="brand" id="brand-home" type="button" aria-label="C J O X D U, focus address bar">
+      <button class="brand" id="brand-home" type="button" aria-label="Cross, focus address bar">
         <span class="brand-mark" aria-hidden="true">
           <svg class="brand-glyph" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M5 13.5c3.5-2.2 7.2-3 13.5-1.5"/><path d="M8 17.2c2.4-1.1 5-1.4 8.2-.6"/></svg>
         </span>
         <span class="brand-text">
-          <span class="brand-name">C J O X D U</span>
+          <span class="brand-name">Cross</span>
           <span class="brand-sub">Browser shell</span>
         </span>
       </button>
@@ -1293,7 +1293,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
           <div class="start-copy">
             <p class="start-kicker"><span class="kicker-line" aria-hidden="true"></span>Start page</p>
             <h1>Tabs, kept in their place</h1>
-            <p class="start-lede">C J O X D U is a quiet browser shell around the Gecko engine. Enter an address above, or pick a workspace and let it wait.</p>
+            <p class="start-lede">Cross is a quiet browser shell around the Gecko engine. Enter an address above, or pick a workspace and let it wait.</p>
             <div class="quick-actions" aria-label="Quick actions">
               <button class="quick-link" type="button" data-shell-cmd="focus-urlbar"><kbd class="keycap">Ctrl L</kbd>Address bar</button>
               <button class="quick-link" type="button" data-shell-cmd="toggle-palette"><kbd class="keycap">Ctrl K</kbd>Commands</button>
@@ -1490,7 +1490,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
             <label class="field-toggle" for="set-override">
               <span class="toggle-copy">
                 <span class="toggle-label">Override page shortcuts</span>
-                <span class="toggle-hint">Let C J O X D U claim keys the page already uses</span>
+                <span class="toggle-hint">Let Cross claim keys the page already uses</span>
               </span>
               <span class="switch">
                 <input type="checkbox" id="set-override" data-key="override_page_shortcuts" aria-describedby="hint-override">
@@ -2952,7 +2952,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
   });
   $('#btn-menu').addEventListener('click', togglePalette);
 
-  // ---- Settings (synced with settings.toml when served by `crust serve`) ----
+  // ---- Settings (synced with settings.toml when served by `cross serve`) ----
   const settingsDlg = $('#settings');
   const DEFAULTS = {
     engine_path: '',
@@ -3009,7 +3009,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
 
   function localSettings() {
     try {
-      return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('crust.settings') || '{}') };
+      return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('cross.settings') || '{}') };
     } catch (e) {
       return { ...DEFAULTS };
     }
@@ -3022,7 +3022,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
 
   function postSettings(data) {
     if (!httpMode) {
-      localStorage.setItem('crust.settings', JSON.stringify(data));
+      localStorage.setItem('cross.settings', JSON.stringify(data));
       return Promise.resolve(data);
     }
     return fetch('/api/settings', {
@@ -3138,7 +3138,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
   // Engine keys observed in Gecko 162.0.1 chrome (Zen 1.27b browser.xhtml).
   // `reserved` mirrors Gecko's reserved="true" (key_close, key_closeWindow,
   // key_exitFullScreen): engine mount must register these so pages cannot
-  // take them. `takes` marks a crust binding that reimplements that engine
+  // take them. `takes` marks a cross binding that reimplements that engine
   // key; an overlap without `takes` is a clash the mount must resolve.
   const Shortcuts = {
     PAGE_COMBOS: ['ctrl+d', 'ctrl+f', 'ctrl+g', 'ctrl+p', 'ctrl+s', 'ctrl+u'],
@@ -3338,12 +3338,12 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     .filter(c => c.kind === 'page')
     .map(c => Shortcuts.label(c.combo));
   $('#hint-override').textContent = pageConflicts.length
-    ? pageConflicts.join(', ') + ' also belongs to the page. Turn this on to let C J O X D U capture it.'
-    : 'No C J O X D U shortcut conflicts with the page.';
+    ? pageConflicts.join(', ') + ' also belongs to the page. Turn this on to let Cross capture it.'
+    : 'No Cross shortcut conflicts with the page.';
 
   // ---- Session persistence ----
   function loadSession() {
-    try { return JSON.parse(localStorage.getItem('crust.session') || 'null'); } catch (e) { return null; }
+    try { return JSON.parse(localStorage.getItem('cross.session') || 'null'); } catch (e) { return null; }
   }
 
   function saveSession() {
@@ -3371,7 +3371,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
       split: tree,
       focused: SplitTree.focused,
     };
-    localStorage.setItem('crust.session', JSON.stringify(session));
+    localStorage.setItem('cross.session', JSON.stringify(session));
   }
 
   // ---- Init ----
@@ -3415,7 +3415,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     refreshStatus();
     if (httpMode) setInterval(refreshStatus, 2000);
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(updateStripFade);
-    window.crust = { Spaces, Tabs, SplitTree, Shortcuts, Engine, applyAccent };
+    window.cross = { Spaces, Tabs, SplitTree, Shortcuts, Engine, applyAccent };
   }
   init();
 })();
