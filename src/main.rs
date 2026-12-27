@@ -9,7 +9,6 @@ mod settings;
 
 use engine::{BiDiClient, Engine, GeckoEngine};
 use features::{resolve_input, BrowserState, Workspaces};
-use privacy::ZERO_TELEMETRY_USER_JS;
 use settings::Settings;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -56,17 +55,20 @@ fn workspaces_path() -> PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Double-click / no args: open the Gecko-hosted crust shell.
+    // Double-click / no args: open the Gecko-hosted cjoxdu shell.
     if args.is_empty() {
         return match gui_cmd(&[]) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("crust: {err}"); ExitCode::FAILURE }
+            Err(err) => {
+                eprintln!("cjoxdu: {err}");
+                ExitCode::FAILURE
+            }
         };
     }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("crust: {err}");
+            eprintln!("cjoxdu: {err}");
             ExitCode::FAILURE
         }
     }
@@ -91,21 +93,21 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 const USAGE: &str = "usage:
-  crust
-  crust gui [--url <url or search>]
-  crust serve [--shell <path>] [--port <n>]
-  crust settings show
-  crust settings get <key>
-  crust settings set <key> <value>
-  crust open <url or search text>
-  crust tab list
-  crust tab new <url> [workspace]
-  crust tab close <id>
-  crust tab switch <id>
-  crust workspace list
-  crust workspace new <name>
-  crust session save
-  crust session load";
+  cjoxdu
+  cjoxdu gui [--url <url or search>]
+  cjoxdu serve [--shell <path>] [--port <n>]
+  cjoxdu settings show
+  cjoxdu settings get <key>
+  cjoxdu settings set <key> <value>
+  cjoxdu open <url or search text>
+  cjoxdu tab list
+  cjoxdu tab new <url> [workspace]
+  cjoxdu tab close <id>
+  cjoxdu tab switch <id>
+  cjoxdu workspace list
+  cjoxdu workspace new <name>
+  cjoxdu session save
+  cjoxdu session load";
 
 fn settings_cmd(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -113,7 +115,10 @@ fn settings_cmd(args: &[String]) -> Result<(), String> {
     let mut s = Settings::load(&path);
     match args.as_slice() {
         ["show"] => {
-            print!("{}", toml::to_string_pretty(&s).expect("settings serializes"));
+            print!(
+                "{}",
+                toml::to_string_pretty(&s).expect("settings serializes")
+            );
             Ok(())
         }
         ["get", key] => s
@@ -122,7 +127,8 @@ fn settings_cmd(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("unknown setting '{key}'")),
         ["set", key, value] => {
             s.set(key, value)?;
-            s.save(&path).map_err(|e| format!("cannot write {path:?}: {e}"))?;
+            s.save(&path)
+                .map_err(|e| format!("cannot write {path:?}: {e}"))?;
             println!("{key} = {value}");
             Ok(())
         }
@@ -142,7 +148,7 @@ fn open_cmd(args: &[String]) -> Result<(), String> {
     let id = state.open_tab(&url, "default");
     state.record_visit(&url);
     state.save(&state_path()).map_err(|e| e.to_string())?;
-    println!("opening tab {id} in crust: {url}");
+    println!("opening tab {id} in cjoxdu: {url}");
     launch_gui(Some(url))
 }
 
@@ -157,7 +163,11 @@ fn tab_cmd(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             for t in &state.tabs {
-                let marker = if state.active_tab == Some(t.id) { "*" } else { " " };
+                let marker = if state.active_tab == Some(t.id) {
+                    "*"
+                } else {
+                    " "
+                };
                 let pin = if t.pinned { " [pinned]" } else { "" };
                 println!("{marker} {:>3}  {:<12} {}{pin}", t.id, t.workspace, t.url);
             }
@@ -170,11 +180,13 @@ fn tab_cmd(args: &[String]) -> Result<(), String> {
             save_workspaces(&workspaces)?;
             let id = state.open_tab(url, ws);
             state.save(&state_path()).map_err(|e| e.to_string())?;
-            println!("recorded tab {id} in workspace '{ws}' (open it in the browser with: crust open {url})");
+            println!("recorded tab {id} in workspace '{ws}' (open it in the browser with: cjoxdu open {url})");
             Ok(())
         }
         ["close", raw] => {
-            let id: u64 = raw.parse().map_err(|_| format!("'{raw}' is not a tab id"))?;
+            let id: u64 = raw
+                .parse()
+                .map_err(|_| format!("'{raw}' is not a tab id"))?;
             if !state.close_tab(id) {
                 return Err(format!("no tab {id}"));
             }
@@ -183,7 +195,9 @@ fn tab_cmd(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         ["switch", raw] => {
-            let id: u64 = raw.parse().map_err(|_| format!("'{raw}' is not a tab id"))?;
+            let id: u64 = raw
+                .parse()
+                .map_err(|_| format!("'{raw}' is not a tab id"))?;
             if !state.switch_tab(id) {
                 return Err(format!("no tab {id}"));
             }
@@ -223,12 +237,20 @@ fn session_cmd(args: &[String]) -> Result<(), String> {
     match args.as_slice() {
         ["save"] => {
             state.save(&state_path()).map_err(|e| e.to_string())?;
-            println!("saved {} tab(s) to {}", state.tabs.len(), state_path().display());
+            println!(
+                "saved {} tab(s) to {}",
+                state.tabs.len(),
+                state_path().display()
+            );
             Ok(())
         }
         ["load"] => {
             let loaded = BrowserState::load(&state_path());
-            println!("restored {} tab(s), active {:?}", loaded.tabs.len(), loaded.active_tab);
+            println!(
+                "restored {} tab(s), active {:?}",
+                loaded.tabs.len(),
+                loaded.active_tab
+            );
             Ok(())
         }
         _ => Err(format!("bad session arguments\n{USAGE}")),
@@ -250,7 +272,9 @@ fn serve_cmd(args: &[String]) -> Result<(), String> {
             "--port" => {
                 i += 1;
                 let p = args.get(i).ok_or("missing number after --port")?;
-                port = p.parse().map_err(|_| format!("'{p}' is not a port number"))?;
+                port = p
+                    .parse()
+                    .map_err(|_| format!("'{p}' is not a port number"))?;
             }
             other => return Err(format!("unknown serve argument '{other}'")),
         }
@@ -290,7 +314,11 @@ fn gui_cmd(args: &[String]) -> Result<(), String> {
     let start = match initial {
         Some(text) => resolve_input(&text, &s).ok_or("missing url after --url")?,
         None => {
-            if s.home_url.trim().is_empty() { "about:blank".to_string() } else { s.home_url.clone() }
+            if s.home_url.trim().is_empty() {
+                "about:blank".to_string()
+            } else {
+                s.home_url.clone()
+            }
         }
     };
     launch_gui(Some(start))
@@ -305,7 +333,7 @@ fn resolve_gecko_binary(settings: &Settings) -> Result<PathBuf, String> {
             .is_some_and(|n| n.eq_ignore_ascii_case("zen.exe"))
         {
             return Err(
-                "engine_path points to Zen. crust uses plain Gecko (Mozilla Firefox); set engine_path to firefox.exe."
+                "engine_path points to Zen. cjoxdu uses plain Gecko (Mozilla Firefox); set engine_path to firefox.exe."
                     .to_string(),
             );
         }
@@ -313,38 +341,68 @@ fn resolve_gecko_binary(settings: &Settings) -> Result<PathBuf, String> {
             return Ok(configured.clone());
         }
         return Err(format!(
-            "engine_path '{}' was not found. Set a valid Gecko binary with: crust settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"",
+            "engine_path '{}' was not found. Set a valid Gecko binary with: cjoxdu settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"",
             configured.display()
         ));
     }
-    // Prefer crust's own source-built Gecko runtime over any installed Firefox.
+    // Prefer cjoxdu's own source-built Gecko runtime over any installed Firefox.
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(path) = std::env::var_os("CRUST_GECKO_BIN") {
+    if let Some(path) = std::env::var_os("CJOXDU_GECKO_BIN") {
         candidates.push(PathBuf::from(path));
     }
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push(PathBuf::from(&dir).join("crust").join("engine").join("firefox.exe"));
+        candidates.push(
+            PathBuf::from(&dir)
+                .join("cjoxdu")
+                .join("engine")
+                .join("firefox.exe"),
+        );
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("engine").join("firefox.exe"));
         }
     }
-    candidates.push(PathBuf::from(r"C:\crust-gecko\obj-crust\dist\bin\firefox.exe"));
-    // Installed plain Firefox is only a fallback when no crust-built runtime exists.
+    candidates.push(PathBuf::from(
+        r"C:\crust-gecko\obj-crust\dist\bin\firefox.exe",
+    ));
+    // Installed plain Firefox is only a fallback when no cjoxdu-built runtime exists.
     if let Some(dir) = std::env::var_os("ProgramFiles") {
-        candidates.push(PathBuf::from(dir).join("Mozilla Firefox").join("firefox.exe"));
+        candidates.push(
+            PathBuf::from(dir)
+                .join("Mozilla Firefox")
+                .join("firefox.exe"),
+        );
     }
     if let Some(dir) = std::env::var_os("ProgramFiles(x86)") {
-        candidates.push(PathBuf::from(dir).join("Mozilla Firefox").join("firefox.exe"));
+        candidates.push(
+            PathBuf::from(dir)
+                .join("Mozilla Firefox")
+                .join("firefox.exe"),
+        );
     }
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push(PathBuf::from(&dir).join("Mozilla Firefox").join("firefox.exe"));
-        candidates.push(PathBuf::from(&dir).join("Programs").join("Mozilla Firefox").join("firefox.exe"));
-        candidates.push(PathBuf::from(&dir).join("Programs").join("Mozilla Firefox").join("core").join("firefox.exe"));
+        candidates.push(
+            PathBuf::from(&dir)
+                .join("Mozilla Firefox")
+                .join("firefox.exe"),
+        );
+        candidates.push(
+            PathBuf::from(&dir)
+                .join("Programs")
+                .join("Mozilla Firefox")
+                .join("firefox.exe"),
+        );
+        candidates.push(
+            PathBuf::from(&dir)
+                .join("Programs")
+                .join("Mozilla Firefox")
+                .join("core")
+                .join("firefox.exe"),
+        );
     }
     candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
-        "Gecko engine was not found. Build crust's engine or set engine_path with: crust settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"".to_string()
+        "Gecko engine was not found. Set engine_path with: cjoxdu settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"".to_string()
     })
 }
 
@@ -404,7 +462,9 @@ fn connect_bidi(port: u16, timeout: Duration) -> Result<BiDiClient, String> {
             }
         }
     }
-    Err(format!("Gecko remote agent did not start on port {port}: {last}"))
+    Err(format!(
+        "Gecko remote agent did not start on port {port}: {last}"
+    ))
 }
 
 fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
@@ -520,10 +580,10 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
     if let Err(e) = host_client.navigate(&shell_context, &server.url) {
         server.stop();
         server.close_engine();
-        return Err(format!("cannot load crust shell in Gecko window: {e}"));
+        return Err(format!("cannot load cjoxdu shell in Gecko window: {e}"));
     }
     // Firefox can open extra startup tabs after our first tree read. Keep only
-    // the window hosting the crust shell.
+    // the window hosting the cjoxdu shell.
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(250));
         if let Ok(targets) = host_client.get_tree() {
@@ -533,11 +593,11 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
         }
     }
 
-    // Keep the host BiDi session alive and exit crust when the window closes.
+    // Keep the host BiDi session alive and exit cjoxdu when the window closes.
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if let Err(e) = host_client.get_tree() {
-            eprintln!("crust: shell window closed ({e})");
+            eprintln!("cjoxdu: shell window closed ({e})");
             break;
         }
     }
@@ -558,6 +618,9 @@ fn save_workspaces(w: &Workspaces) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, serde_json::to_vec_pretty(w).expect("workspaces serialize"))
-        .map_err(|e| e.to_string())
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(w).expect("workspaces serialize"),
+    )
+    .map_err(|e| e.to_string())
 }
