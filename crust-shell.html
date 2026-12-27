@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>C J O X D U - browser shell</title>
+<title>C J O X D U — browser shell</title>
 <style>
-/* crust — browser shell
+/* C J O X D U — browser shell
    Character: calm, exact, a little warm.
    World: darkroom instrument panel, graphite surfaces, one ember accent.
    Tokens follow three layers: primitive -> semantic -> component. */
@@ -885,13 +885,13 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
 #settings-header h2 { margin: 0; font-size: 15px; font-weight: 500; }
 #settings-header p { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); }
 #settings-close { margin: -2px -4px 0 0; }
-#settings-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 20px; }
+#settings-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .settings-section h3 { margin: 0 0 12px; display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 500; color: var(--color-text-secondary); }
 .settings-section h3::after { content: ""; flex: 1; height: 1px; background: var(--color-border-hairline); }
 .field-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 14px; align-items: start; }
 .field-grid .span-2,
 .toggle-grid .span-2 { grid-column: 1 / -1; }
-.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field > label { font-size: 12px; color: var(--color-text-secondary); }
 .field input[type="text"],
 .field input[type="number"] {
@@ -990,6 +990,7 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
 .btn-secondary { border: 1px solid var(--color-border-hairline); background: transparent; color: var(--color-text-secondary); }
 .btn-secondary:hover { background: var(--color-hover-bg); border-color: var(--color-border-strong); color: var(--color-text-primary); }
 .btn-primary { border: 1px solid transparent; background: var(--color-text-primary); color: var(--color-ink); }
+#btn-cycle-theme { height: 36px; padding: 0 14px; font-size: 12px; }
 .btn-primary:hover { background: color-mix(in srgb, var(--color-text-primary) 88%, white); }
 
 /* ---- Scrollbars ---- */
@@ -1037,7 +1038,7 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
 @media (min-width: 641px) and (max-height: 860px) {
   #settings { max-height: calc(100dvh - 16px); }
   #settings-header { padding: 12px 20px 10px; }
-  #settings-body { padding: 12px 20px; gap: 12px; }
+  #settings-body { padding: 12px 20px; gap: 10px; }
   .settings-section h3 { margin-bottom: 8px; }
   .field { gap: 4px; }
   .field input[type="text"], .field input[type="number"] { height: 36px; }
@@ -1093,6 +1094,71 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ---- Motion (impeccable animate.md): feedback, state, continuity ---- */
+
+/* Tab switch: automatic lift on activate */
+.tab.is-switching {
+  animation: tab-lift 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes tab-lift {
+  from { opacity: 0.72; transform: scale(0.95) translateY(4px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* Workspace switch: automatic row lift */
+.workspace.is-switching {
+  animation: workspace-row 350ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes workspace-row {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* Theme change: click-triggered focal wash (~4.5s) */
+html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 1); }
+#theme-wash {
+  position: fixed; inset: 0; z-index: 200; pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, transparent 0%, var(--color-accent-soft) 48%, transparent 100%);
+  opacity: 0;
+}
+#theme-wash.show {
+  animation: theme-wash 4500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes theme-wash {
+  0%   { opacity: 0; transform: scale(0.35); }
+  25%  { opacity: 0.42; transform: scale(1.1); }
+  55%  { opacity: 0.22; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.8); }
+}
+
+/* Engine view cross-fade on tab / workspace switch (automatic) */
+.engine-view.is-crossfading {
+  animation: engine-crossfade 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes engine-crossfade {
+  0%   { opacity: 1; }
+  50%  { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+/* New tab entrance (automatic) */
+.tab.is-entering {
+  animation: tab-entrance 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes tab-entrance {
+  from { opacity: 0; transform: scale(0.92) translateY(6px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* Tab close exit (automatic) */
+.tab.is-exiting {
+  animation: tab-exit 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes tab-exit {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.92) translateY(-6px); }
 }
 </style>
 </head>
@@ -1283,6 +1349,7 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
   </div>
 
   <div id="toast" role="status" aria-live="polite">Tab opened</div>
+  <div id="theme-wash" aria-hidden="true"></div>
 
   <div id="command-palette" role="dialog" aria-modal="true" aria-label="Command palette">
     <div class="cp-search">
@@ -1437,6 +1504,11 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
             <input type="text" id="set-accent" data-key="theme_accent" autocomplete="off" spellcheck="false" aria-describedby="hint-accent err-accent">
             <p class="field-hint" id="hint-accent">Any CSS color, or AccentColor to follow the system.</p>
             <p class="field-error" id="err-accent" hidden></p>
+          </div>
+          <div class="field span-2">
+            <button class="btn btn-primary" id="btn-cycle-theme" type="button">
+              Cycle theme accent
+            </button>
           </div>
         </div>
       </section>
@@ -1603,6 +1675,9 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
     switchTo(id) {
       if (!this.row(id)) return;
       this.active = id;
+      const row = this.row(id);
+      row.classList.add('is-switching');
+      setTimeout(() => row.classList.remove('is-switching'), 350);
       this.rows().forEach(r => {
         const on = r.dataset.workspace === id;
         r.classList.toggle('active', on);
@@ -1674,6 +1749,10 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', String(on));
       });
+      if (tab) {
+        tab.classList.add('is-switching');
+        setTimeout(() => tab.classList.remove('is-switching'), 300);
+      }
       Spaces.activeTab[Spaces.active] = tab.dataset.tab;
       $('#status-text').textContent = titleOf(tab);
       SplitTree.render();
@@ -1681,6 +1760,10 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
       updateStripFade();
       syncUrlbar();
       closeSidebar();
+      // Cross-fade engine views so the page content transitions, not just the tab label.
+      // Applied after SplitTree.render() so it lands on the live views.
+      $$('.engine-view').forEach(v => v.classList.add('is-crossfading'));
+      setTimeout(() => $$('.engine-view').forEach(v => v.classList.remove('is-crossfading')), 250);
     },
 
     wire(tab) {
@@ -1721,8 +1804,6 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
       const wasActive = tab.classList.contains('active');
       const list = this.visible();
       const i = list.indexOf(tab);
-      // Firefox selectOwnerOnClose = true: a page-opened tab returns focus to
-      // the tab that opened it before falling back to its neighbour.
       const ownerContext = tab.dataset.ownerContext;
       const owner = ownerContext
         ? list.find(t => t !== tab && t.dataset.engineContext === ownerContext)
@@ -1733,25 +1814,28 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
       if (this.closed.length > 25) this.closed.shift();
       const context = tab.dataset.engineContext;
       if (context && !opts.fromEngine && Engine.online) Engine.closeContext(context);
-      tab.remove();
-      Spaces.renderCounts();
-      if (wasActive && neighbour) {
-        this.activate(neighbour);
-      } else {
-        const remaining = this.active() || this.visible()[0];
-        if (remaining && !this.active()) {
-          remaining.classList.add('active');
-          remaining.setAttribute('aria-selected', 'true');
-          Spaces.activeTab[Spaces.active] = remaining.dataset.tab;
-          $('#status-text').textContent = titleOf(remaining);
-        } else if (!remaining) {
-          $('#status-text').textContent = 'No tabs';
+      tab.classList.add('is-exiting');
+      setTimeout(() => {
+        tab.remove();
+        Spaces.renderCounts();
+        if (wasActive && neighbour) {
+          this.activate(neighbour);
+        } else {
+          const remaining = this.active() || this.visible()[0];
+          if (remaining && !this.active()) {
+            remaining.classList.add('active');
+            remaining.setAttribute('aria-selected', 'true');
+            Spaces.activeTab[Spaces.active] = remaining.dataset.tab;
+            $('#status-text').textContent = titleOf(remaining);
+          } else if (!remaining) {
+            $('#status-text').textContent = 'No tabs';
+          }
+          SplitTree.render();
+          updateTabsEmpty();
+          updateStripFade();
         }
-        SplitTree.render();
-        updateTabsEmpty();
-        updateStripFade();
-      }
-      toast('Tab closed');
+        if (!opts.silent) toast('Tab closed');
+      }, 200);
     },
 
     new() {
@@ -1763,6 +1847,8 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
       });
       $('#tab-strip').appendChild(tab);
       this.wire(tab);
+      tab.classList.add('is-entering');
+      setTimeout(() => tab.classList.remove('is-entering'), 250);
       this.activate(tab);
       Spaces.renderCounts();
       updateTabsEmpty();
@@ -1781,7 +1867,7 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
       if (!keep) { toast('No tab to close'); return; }
       const others = this.visible().filter(t => t !== keep);
       if (!others.length) { toast('No other tabs'); return; }
-      others.forEach(t => this.close(t));
+      others.forEach(t => this.close(t, { silent: true }));
       toast('Closed ' + others.length + ' other tab' + (others.length === 1 ? '' : 's'));
     },
 
@@ -2895,6 +2981,32 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
     document.documentElement.style.removeProperty('--z-color-accent');
   }
 
+  // ---- Theme cycle: click-triggered focal wash (~4.5s) ----
+  const THEME_CYCLE = ['#e6a574', '#8fbf9f', '#b4b0a9', '#c88a5a', '#e6a574'];
+  let themeBusy = false;
+  function cycleTheme() {
+    if (themeBusy) return;
+    themeBusy = true;
+    const html = document.documentElement;
+    const wash = $('#theme-wash');
+    html.classList.add('theme-shifting');
+    if (wash) wash.classList.add('show');
+    let i = 0;
+    function next() {
+      applyAccent(THEME_CYCLE[i]);
+      i += 1;
+      if (i < THEME_CYCLE.length) setTimeout(next, 900);
+      else end();
+    }
+    function end() {
+      themeBusy = false;
+      html.classList.remove('theme-shifting');
+      if (wash) wash.classList.remove('show');
+    }
+    setTimeout(next, 900);
+    setTimeout(end, 4600);
+  }
+
   function localSettings() {
     try {
       return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('crust.settings') || '{}') };
@@ -3016,6 +3128,7 @@ img.engine-view { object-fit: fill; outline: none; user-select: none; -webkit-us
   $('#settings-save').addEventListener('click', saveSettings);
   $('#settings-cancel').addEventListener('click', () => closeSettings(false));
   $('#settings-close').addEventListener('click', () => closeSettings(false));
+  $('#btn-cycle-theme').addEventListener('click', cycleTheme);
   $$('#settings input[type="text"], #settings input[type="number"]').forEach(input => {
     input.addEventListener('blur', () => validateInput(input));
   });
