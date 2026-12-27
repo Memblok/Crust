@@ -1,4 +1,4 @@
-//! Persistent settings for crust. Loaded from `settings.toml`, written back on change.
+//! Persistent settings for cjoxdu. Loaded from `settings.toml`, written back on change.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -11,7 +11,7 @@ pub struct Settings {
     pub engine_path: PathBuf,
     /// Profile directory handed to the headless Gecko engine.
     pub profile_dir: PathBuf,
-    /// Port for the Gecko remote agent used by the headless engine and `crust serve`.
+    /// Port for the Gecko remote agent used by the headless engine and `cjoxdu serve`.
     pub remote_debugging_port: u16,
     /// `{}` is replaced with the encoded query.
     pub search_template: String,
@@ -55,7 +55,7 @@ fn dirs_profile() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("crust")
+        .join("cjoxdu")
         .join("gecko-profile")
 }
 
@@ -71,7 +71,10 @@ impl Settings {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, toml::to_string_pretty(self).expect("settings serialize"))
+        fs::write(
+            path,
+            toml::to_string_pretty(self).expect("settings serialize"),
+        )
     }
 
     /// Dotted-key access for the CLI: `vertical_tabs`, `engine_path`, ...
@@ -118,23 +121,32 @@ impl Settings {
                 self.search_template = value.to_string();
             }
             "home_url" => {
-                if value.trim().is_empty() { return Err("home_url cannot be empty".to_string()); }
+                if value.trim().is_empty() {
+                    return Err("home_url cannot be empty".to_string());
+                }
                 self.home_url = value.to_string();
             }
-            "theme_mode" => {
-                match value {
-                    "dark" | "light" | "system" => self.theme_mode = value.to_string(),
-                    _ => return Err("theme_mode must be dark, light, or system".to_string()),
-                }
-            }
+            "theme_mode" => match value {
+                "dark" | "light" | "system" => self.theme_mode = value.to_string(),
+                _ => return Err("theme_mode must be dark, light, or system".to_string()),
+            },
             "theme_accent" => {
-                if value.trim().is_empty() { return Err("theme_accent cannot be empty".to_string()); }
+                if value.trim().is_empty() {
+                    return Err("theme_accent cannot be empty".to_string());
+                }
+                if !is_valid_accent(value) {
+                    return Err(format!("'{value}' is not a valid color"));
+                }
                 self.theme_accent = value.to_string();
             }
             "compact_mode" => self.compact_mode = parse_bool(value)?,
             "font_size" => {
-                let n: u16 = value.parse().map_err(|_| format!("'{value}' is not a number"))?;
-                if !(10..=28).contains(&n) { return Err("font_size must be 10-28".to_string()); }
+                let n: u16 = value
+                    .parse()
+                    .map_err(|_| format!("'{value}' is not a number"))?;
+                if !(10..=28).contains(&n) {
+                    return Err("font_size must be 10-28".to_string());
+                }
                 self.font_size = n;
             }
             "vertical_tabs" => self.vertical_tabs = parse_bool(value)?,
@@ -155,6 +167,24 @@ fn parse_bool(value: &str) -> Result<bool, String> {
         "false" | "0" | "off" => Ok(false),
         _ => Err(format!("'{value}' is not true/false")),
     }
+}
+
+/// Accept named/system accents (`AccentColor`, `red`) and hex (`#rgb`, `#rrggbb`).
+/// Reject empty and malformed hex so the shell's accent field never paints an
+/// invalid color.
+fn is_valid_accent(value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() {
+        return false;
+    }
+    if !v.starts_with('#') {
+        return true;
+    }
+    let hex = &v[1..];
+    (hex.len() == 3 || hex.len() == 6)
+        && hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))
 }
 
 #[cfg(test)]
@@ -203,5 +233,18 @@ mod tests {
         s.set("font_size", "18").unwrap();
         assert_eq!(s.get("theme_mode").as_deref(), Some("light"));
         assert_eq!(s.get("font_size").as_deref(), Some("18"));
+    }
+
+    #[test]
+    fn theme_accent_rejects_invalid_color() {
+        let mut s = Settings::default();
+        assert!(s.set("theme_accent", "#e6a35a").is_ok());
+        assert!(s.set("theme_accent", "#fff").is_ok());
+        assert!(s.set("theme_accent", "AccentColor").is_ok());
+        assert!(s.set("theme_accent", "red").is_ok());
+        assert!(s.set("theme_accent", "#zzz").is_err());
+        assert!(s.set("theme_accent", "#gggggg").is_err());
+        assert!(s.set("theme_accent", "#12").is_err());
+        assert_eq!(s.theme_accent, "red");
     }
 }
