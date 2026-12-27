@@ -46,7 +46,18 @@ impl std::fmt::Display for BiDiError {
 pub struct BiDiClient {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     next_id: u64,
+    /// BiDi events seen while waiting for command replies; drained by EngineLink.
+    events: Vec<(String, Value)>,
 }
+
+/// Lifecycle events used for real loading state (BiDi has no numeric progress).
+const LOAD_EVENTS: [&str; 5] = [
+    "browsingContext.navigationStarted",
+    "browsingContext.load",
+    "browsingContext.domContentLoaded",
+    "browsingContext.navigationAborted",
+    "browsingContext.navigationFailed",
+];
 
 impl BiDiClient {
     pub fn connect(port: u16) -> Result<Self, String> {
@@ -57,7 +68,11 @@ impl BiDiClient {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
         }
-        let mut client = Self { socket, next_id: 0 };
+        let mut client = Self {
+            socket,
+            next_id: 0,
+            events: Vec::new(),
+        };
         let mut attempts = 0;
         loop {
             match client.call("session.new", json!({ "capabilities": {} })) {
@@ -72,13 +87,28 @@ impl BiDiClient {
                 Err(e) => return Err(format!("cannot start engine session: {e}")),
             }
         }
+        // Subscribe to load lifecycle events. Older Gecko builds may reject an
+        // individual event name, so fall back to one-by-one subscriptions.
+        if client
+            .call("session.subscribe", json!({ "events": LOAD_EVENTS }))
+            .is_err()
+        {
+            for event in LOAD_EVENTS {
+                let _ = client.call("session.subscribe", json!({ "events": [event] }));
+            }
+        }
+        client.events.clear();
         Ok(client)
+    }
+
+    fn take_events(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.events)
     }
 
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, BiDiError> {
         self.next_id += 1;
-        let id = self.next_id;
-        let message = json!({ "id": id, "method": method, "params": params });
+        let request_id = self.next_id;
+        let message = json!({ "id": request_id, "method": method, "params": params });
         self.socket
             .send(Message::Text(message.to_string().into()))
             .map_err(|e| BiDiError::Transport(format!("engine send failed: {e}")))?;
@@ -91,17 +121,26 @@ impl BiDiClient {
                 Message::Text(text) => {
                     let value: Value = serde_json::from_str(text.as_str())
                         .map_err(|e| BiDiError::Transport(format!("bad engine reply: {e}")))?;
-                    if value.get("id").and_then(Value::as_u64) != Some(id) {
-                        continue;
+                    match value.get("id").and_then(Value::as_u64) {
+                        Some(id) if id == request_id => {
+                            if value.get("type").and_then(Value::as_str) == Some("error") {
+                                let msg = value
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("engine error");
+                                return Err(BiDiError::Protocol(format!("{method}: {msg}")));
+                            }
+                            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+                        }
+                        Some(_) => continue,
+                        None => {
+                            if let Some(event) = value.get("method").and_then(Value::as_str) {
+                                let params = value.get("params").cloned().unwrap_or(Value::Null);
+                                self.events.push((event.to_string(), params));
+                            }
+                            continue;
+                        }
                     }
-                    if value.get("type").and_then(Value::as_str) == Some("error") {
-                        let msg = value
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("engine error");
-                        return Err(BiDiError::Protocol(format!("{method}: {msg}")));
-                    }
-                    return Ok(value.get("result").cloned().unwrap_or(Value::Null));
                 }
                 Message::Ping(payload) => {
                     self.socket
@@ -265,6 +304,54 @@ impl BiDiClient {
         Ok(())
     }
 
+    /// Stop the current load; BiDi has no stop command, so stop via page script.
+    pub fn stop_loading(&mut self, context: &str) -> Result<(), BiDiError> {
+        self.call(
+            "script.evaluate",
+            json!({
+                "expression": "window.stop(); true",
+                "target": { "context": context },
+                "awaitPromise": false,
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Find text in the page with the browser's own find engine. An empty query
+    /// clears the selection.
+    pub fn find(
+        &mut self,
+        context: &str,
+        query: &str,
+        backwards: bool,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Result<bool, BiDiError> {
+        let expression = if query.is_empty() {
+            "(window.getSelection() && window.getSelection().removeAllRanges(), false)".to_string()
+        } else {
+            format!(
+                "window.find({}, {}, {}, true, {}, false, false)",
+                json!(query),
+                case_sensitive,
+                backwards,
+                whole_word
+            )
+        };
+        let result = self.call(
+            "script.evaluate",
+            json!({
+                "expression": expression,
+                "target": { "context": context },
+                "awaitPromise": false,
+            }),
+        )?;
+        Ok(result
+            .pointer("/result/value")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
     pub fn close_browser(&mut self) -> Result<(), BiDiError> {
         self.call("browser.close", json!({}))?;
         Ok(())
@@ -317,6 +404,8 @@ pub struct EngineLink {
     /// Last known (time, title, url) per context. Keeps screenshot polls to a
     /// single BiDi round trip instead of adding a script.evaluate every frame.
     info: Mutex<HashMap<String, (Instant, String, String)>>,
+    /// True while a context is loading, driven by BiDi load lifecycle events.
+    loads: Mutex<HashMap<String, bool>>,
 }
 
 impl EngineLink {
@@ -326,6 +415,53 @@ impl EngineLink {
             client: Mutex::new(None),
             viewports: Mutex::new(HashMap::new()),
             info: Mutex::new(HashMap::new()),
+            loads: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn set_loading(&self, context: &str, loading: bool) {
+        if let Ok(mut loads) = self.loads.lock() {
+            loads.insert(context.to_string(), loading);
+        }
+    }
+
+    fn invalidate_info(&self, context: &str) {
+        if let Ok(mut info) = self.info.lock() {
+            info.remove(context);
+        }
+    }
+
+    /// True while the context has a navigation in flight.
+    pub fn is_loading(&self, context: &str) -> bool {
+        self.loads
+            .lock()
+            .ok()
+            .and_then(|m| m.get(context).copied())
+            .unwrap_or(false)
+    }
+
+    fn apply_events(&self, events: Vec<(String, Value)>) {
+        if events.is_empty() {
+            return;
+        }
+        let Ok(mut loads) = self.loads.lock() else {
+            return;
+        };
+        for (method, params) in events {
+            let Some(context) = params.get("context").and_then(Value::as_str) else {
+                continue;
+            };
+            match method.as_str() {
+                "browsingContext.navigationStarted" => {
+                    loads.insert(context.to_string(), true);
+                }
+                "browsingContext.load"
+                | "browsingContext.navigationAborted"
+                | "browsingContext.navigationFailed" => {
+                    loads.insert(context.to_string(), false);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -340,12 +476,16 @@ impl EngineLink {
         if guard.is_none() {
             *guard = Some(BiDiClient::connect(self.port)?);
         }
-        let result = f(guard.as_mut().expect("client was just connected"));
+        let client = guard.as_mut().expect("client was just connected");
+        let result = f(client);
+        let events = client.take_events();
         if let Err(BiDiError::Transport(_)) = &result {
             // Drop a dead socket; the next call reconnects cleanly. Protocol
             // errors (bad params, unknown context) keep the live session.
             *guard = None;
         }
+        drop(guard);
+        self.apply_events(events);
         result.map_err(|e| e.to_string())
     }
 
@@ -368,19 +508,72 @@ impl EngineLink {
     }
 
     pub fn create_tab(&self, url: Option<&str>) -> Result<String, String> {
-        self.with_client(|c| c.create_tab(url))
+        let loading = url.is_some_and(|u| !u.trim().is_empty());
+        let result = self.with_client(|c| c.create_tab(url));
+        if let Ok(context) = &result {
+            if loading {
+                let known = self
+                    .loads
+                    .lock()
+                    .ok()
+                    .is_some_and(|m| m.contains_key(context));
+                if !known {
+                    self.set_loading(context, true);
+                }
+            }
+        }
+        result
     }
 
     pub fn navigate(&self, context: &str, url: &str) -> Result<String, String> {
-        self.with_client(|c| c.navigate(context, url))
+        let previous = self.loads.lock().ok().and_then(|m| m.get(context).copied());
+        self.set_loading(context, true);
+        match self.with_client(|c| c.navigate(context, url)) {
+            Ok(url) => {
+                self.invalidate_info(context);
+                Ok(url)
+            }
+            Err(e) => {
+                if let Some(previous) = previous {
+                    self.set_loading(context, previous);
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn reload(&self, context: &str) -> Result<(), String> {
-        self.with_client(|c| c.reload(context))
+        let previous = self.loads.lock().ok().and_then(|m| m.get(context).copied());
+        self.set_loading(context, true);
+        match self.with_client(|c| c.reload(context)) {
+            Ok(()) => {
+                self.invalidate_info(context);
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(previous) = previous {
+                    self.set_loading(context, previous);
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn traverse_history(&self, context: &str, delta: i32) -> Result<(), String> {
-        self.with_client(|c| c.traverse_history(context, delta))
+        let previous = self.loads.lock().ok().and_then(|m| m.get(context).copied());
+        self.set_loading(context, true);
+        match self.with_client(|c| c.traverse_history(context, delta)) {
+            Ok(()) => {
+                self.invalidate_info(context);
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(previous) = previous {
+                    self.set_loading(context, previous);
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn close_tab(&self, context: &str) -> Result<(), String> {
@@ -391,6 +584,9 @@ impl EngineLink {
         if let Ok(mut info) = self.info.lock() {
             info.remove(context);
         }
+        if let Ok(mut loads) = self.loads.lock() {
+            loads.remove(context);
+        }
         result
     }
 
@@ -400,6 +596,48 @@ impl EngineLink {
 
     pub fn perform_actions(&self, context: &str, actions: &Value) -> Result<(), String> {
         self.with_client(|c| c.perform_actions(context, actions))
+    }
+
+    /// Stop the current load and clear the loading flag.
+    pub fn stop_loading(&self, context: &str) -> Result<(), String> {
+        let result = self.with_client(|c| c.stop_loading(context));
+        if result.is_ok() {
+            self.set_loading(context, false);
+        }
+        result
+    }
+
+    /// Browser find on the page; empty query clears the selection.
+    pub fn find(
+        &self,
+        context: &str,
+        query: &str,
+        backwards: bool,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Result<bool, String> {
+        self.with_client(|c| c.find(context, query, backwards, case_sensitive, whole_word))
+    }
+
+    /// Open a new tab at the source context's current URL.
+    pub fn duplicate_tab(&self, context: &str) -> Result<(String, String), String> {
+        let cached = self
+            .info
+            .lock()
+            .ok()
+            .and_then(|m| m.get(context).cloned())
+            .filter(|(at, _, _)| at.elapsed() < Duration::from_secs(2))
+            .map(|(_, _, url)| url);
+        let url = match cached {
+            Some(url) => url,
+            None => self.with_client(|c| c.page_info(context))?.1,
+        };
+        let new_context = if url.trim().is_empty() {
+            self.create_tab(None)?
+        } else {
+            self.create_tab(Some(&url))?
+        };
+        Ok((new_context, url))
     }
 
     /// Ask the engine to exit through BiDi; used when the cross shell window closes.
@@ -680,5 +918,111 @@ mod tests {
         let link = EngineLink::new(port);
         let err = link.list_targets().unwrap_err();
         assert!(err.contains("cannot connect"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn engine_link_tracks_load_events_find_stop_and_duplicate() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let mut pending_load = false;
+            loop {
+                let frame = match ws.read() {
+                    Ok(f) => f,
+                    Err(_) => break,
+                };
+                let Message::Text(text) = frame else { break };
+                let req: Value = serde_json::from_str(text.as_str()).unwrap();
+                let id = req["id"].as_u64().unwrap();
+                let method = req["method"].as_str().unwrap();
+                let params = &req["params"];
+                macro_rules! send_event {
+                    ($event:expr, $ctx:expr) => {
+                        ws.send(Message::Text(
+                            json!({
+                                "type": "event",
+                                "method": $event,
+                                "params": {
+                                    "context": $ctx,
+                                    "navigation": null,
+                                    "url": "https://example.org",
+                                    "timestamp": 1,
+                                }
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .unwrap()
+                    };
+                }
+                let result = match method {
+                    "session.new" => json!({ "sessionId": "test" }),
+                    "session.subscribe" => json!({}),
+                    "browsingContext.navigate" => {
+                        let ctx = params["context"].as_str().unwrap();
+                        send_event!("browsingContext.navigationStarted", ctx);
+                        if ctx == "ctx-1" {
+                            pending_load = true;
+                        }
+                        json!({ "navigation": "nav-1", "url": params["url"] })
+                    }
+                    "browsingContext.getTree" => {
+                        if pending_load {
+                            send_event!("browsingContext.load", "ctx-1");
+                            pending_load = false;
+                        }
+                        json!({
+                            "contexts": [
+                                { "context": "ctx-1", "url": "https://example.org", "originalOpener": null, "parent": null, "children": [] }
+                            ]
+                        })
+                    }
+                    "browsingContext.create" => json!({ "context": "ctx-dup" }),
+                    "script.evaluate" => {
+                        let expr = params["expression"].as_str().unwrap_or("");
+                        if expr.contains("JSON.stringify") {
+                            let title =
+                                "{\"title\":\"Example\",\"url\":\"https://example.org/page\"}";
+                            json!({ "type": "success", "result": { "type": "string", "value": title } })
+                        } else if expr.contains("window.find") {
+                            let found = expr.contains("needle");
+                            json!({ "type": "success", "result": { "type": "boolean", "value": found } })
+                        } else if expr.contains("getSelection") {
+                            json!({ "type": "success", "result": { "type": "boolean", "value": false } })
+                        } else if expr.contains("window.stop") {
+                            json!({ "type": "success", "result": { "type": "boolean", "value": true } })
+                        } else {
+                            json!({ "type": "success", "result": { "type": "string", "value": "Example" } })
+                        }
+                    }
+                    other => json!({ "error": format!("unexpected {other}") }),
+                };
+                let reply = json!({ "type": "success", "id": id, "result": result });
+                ws.send(Message::Text(reply.to_string().into())).unwrap();
+            }
+        });
+
+        let link = EngineLink::new(port);
+        link.navigate("ctx-1", "https://example.org").unwrap();
+        assert!(link.is_loading("ctx-1"));
+        let targets = link.list_targets().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert!(!link.is_loading("ctx-1"));
+
+        assert!(link.find("ctx-1", "needle", false, false, false).unwrap());
+        assert!(!link.find("ctx-1", "", false, false, false).unwrap());
+
+        link.navigate("ctx-1", "https://example.org").unwrap();
+        assert!(link.is_loading("ctx-1"));
+        link.stop_loading("ctx-1").unwrap();
+        assert!(!link.is_loading("ctx-1"));
+
+        let (new_context, url) = link.duplicate_tab("ctx-1").unwrap();
+        assert_eq!(new_context, "ctx-dup");
+        assert_eq!(url, "https://example.org/page");
+        drop(link);
+        server.join().unwrap();
     }
 }

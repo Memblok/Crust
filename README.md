@@ -42,12 +42,14 @@ sessions are ignored in served mode.
 | `src/server.rs` | Local HTTP server, request guard, shell bridge and tab/navigation/input routes |
 | `src/settings.rs` | Typed settings, TOML load/save, validated `set` |
 | `src/features.rs` | URL/search resolution and local tab/workspace state bookkeeping |
+| `src/library.rs` | JSON-backed history, bookmarks, downloads and tab pin/mute flags |
 | `cross-shell.html` | Browser UI, compiled into `cross.exe` with `include_str!` |
 | `assets/cross.ico` | Windows icon embedded by `build.rs` |
 
 Data lives in `%LOCALAPPDATA%\cross\`:
 
-- `settings.toml`, `state.json`, `workspaces.json` — configuration and CLI bookkeeping.
+- `settings.toml`, `state.json`, `workspaces.json` - configuration and CLI bookkeeping.
+- `history.json`, `bookmarks.json`, `downloads.json`, `tab-flags.json` - bridge API library data.
 - `gecko-profile\` — headless Gecko engine profile (cookies/cache/site storage).
 - `gecko-shell-profile\` — Firefox host window profile with hidden-chrome CSS.
 - `webview2\`, `profile\`, `shell-profile\` — leftovers from earlier builds, unused.
@@ -96,8 +98,9 @@ shell yet.
 - **Engine tabs** are real Firefox tabs. The shell polls `/api/tabs` every 2 s
   for tabs and popups opened by pages. `New tab` creates an empty shell tab
   until you enter an address; navigating that tab creates/binds an engine tab.
-- **Rendering** polls `/api/view` every 350 ms for a PNG screenshot of the
-  active pane. The engine viewport is resized to the pane size.
+- **Rendering** polls `/api/view` every 600 ms for a PNG screenshot of the
+  active pane. The engine viewport is resized to the pane size. The response
+  also carries `loading`, driven by BiDi navigation/load events.
 - **Input** forwards clicks, wheel scroll and keyboard keys through
   `/api/input` as WebDriver BiDi actions. Typing in the shell address bar and
   pressing Enter calls `/api/open` on the active engine context.
@@ -128,15 +131,28 @@ headless at `about:blank`, then the shell connects and opens the page.
 | `/api/settings` | GET | current settings as JSON |
 | `/api/settings` | POST | validates and writes `settings.toml`; 400 with `{"error": ...}` on bad input |
 | `/api/status` | GET | `{"engine": "connected"\|"offline", "tabs": N}` |
-| `/api/tabs` | GET | `{"ok": true, "tabs": [{"id", "title", "url", "type", "opener"}]}` |
-| `/api/view` | GET | `?context=<id>&w=<px>&h=<px>` → `{"ok", "context", "dataUrl", "title", "url"}` with a PNG data URL |
+| `/api/tabs` | GET | `{"ok": true, "tabs": [{"id", "title", "url", "type", "opener", "pinned", "muted", "loading"}]}` |
+| `/api/view` | GET | `?context=<id>&w=<px>&h=<px>` → `{"ok", "context", "dataUrl", "title", "url", "loading"}` with a PNG data URL |
 | `/api/open` | POST | `{"url":"...", "context":"..."}`; navigates that engine context, or creates a new engine tab when `context` is omitted/not running |
-| `/api/navigate` | POST | `{"context":"...", "action":"back"\|"forward"\|"reload"\|"navigate", "url":"..."}` |
+| `/api/navigate` | POST | `{"context":"...", "action":"back"\|"forward"\|"reload"\|"navigate", "url":"..."}` → `{"ok":true,"loading":bool}`; `navigate` records history |
 | `/api/input` | POST | `{"context":"...", "actions":[...], "activate":true}` with a WebDriver BiDi input action array |
-| `/api/close` | POST | `{"context":"..."}` closes that engine tab |
+| `/api/close` | POST | `{"context":"..."}` closes that engine tab and forgets its pin/mute flags |
+| `/api/history` | GET | `?q=<search>&limit=<n>` → `{"ok", "count", "entries":[{"id","url","title","visited_at"}]}` newest first |
+| `/api/history` | DELETE | `?id=<n>` removes one (`{"ok","removed":1}`); no `id` clears all (`{"ok","removed":N}`) |
+| `/api/bookmarks` | GET | `{"ok", "count", "bookmarks":[{"id","url","title","folder","created_at"}]}` newest first |
+| `/api/bookmarks` | POST | `{"action":"add","url","title?","folder?"}` → `{"ok","bookmark"}`; `{"action":"update","id","url?","title?","folder?"}` → `{"ok","bookmark"}`; `{"action":"remove","id"}` → `{"ok","removed":true}` |
+| `/api/downloads` | GET | `{"ok", "count", "downloads":[{"id","url","filename","path","status","received_bytes","total_bytes","created_at"}]}` newest first |
+| `/api/downloads` | POST | `{"action":"add","url","filename?","path?","status?","received_bytes?","total_bytes?"}` → `{"ok","download"}`; `{"action":"update"\|"status","id","status"}` or `pause`/`resume`/`cancel`/`complete`/`fail` + `id` → `{"ok","download"}`; `remove` + `id` → `{"ok","removed":true}`; `clear` → `{"ok","removed":N}` |
+| `/api/find` | POST | `{"context":"...", "query":"...", "backwards?":false, "caseSensitive?":false, "wholeWord?":false}` → `{"ok","found":bool}`; empty query clears selection |
+| `/api/stop` | POST | `{"context":"..."}` stops the active load via page `window.stop()` → `{"ok","stopped":true,"loading":false}` |
+| `/api/duplicate` | POST | `{"context":"..."}` opens a new engine tab at that context's URL → `{"ok","context":new_id,"source":old_id,"url"}` |
+| `/api/pin` | POST | `{"context":"...", "pinned?":bool}`; omitting `pinned` toggles → `{"ok","context","pinned":bool}` |
+| `/api/mute` | POST | `{"context":"...", "muted?":bool}`; omitting `muted` toggles → `{"ok","context","muted":bool}` |
 
-Requests must use a localhost `Host`; POST body requests must be
-`application/json` and same-origin (or have no `Origin`).
+Error responses for the bridge endpoints are HTTP 200 with
+`{"ok": false, "error": "..."}`; malformed JSON returns 400. Requests must use
+a localhost `Host`; POST body requests must be `application/json` and
+same-origin (or have no `Origin`).
 
 ## Build and test
 
@@ -168,7 +184,7 @@ npm test -- --reporter=line
   and a headless content engine. The host window's OS title still ends in
   `— Mozilla Firefox`.
 - Pages are polled screenshots, not a native compositor. Display latency is
-  about one frame poll (~350 ms); video, animation and smooth scrolling are
+  about one frame poll (~600 ms); video, animation and smooth scrolling are
   not real-time.
 - Engine chrome UI — tooltips, native menus, file pickers, permission prompts,
   dialogs and downloads UI — is not visible in the shell pane.
@@ -181,8 +197,10 @@ npm test -- --reporter=line
   `cross tab ...`, `workspace ...` and `session ...` edit `state.json` /
   `workspaces.json` bookkeeping only; they do not control live tabs.
 - Shell workspaces, split layout and added tabs live for the session only.
-  History, bookmarks, downloads panel, find-in-page and profile management UI
-  are not implemented.
+  History, bookmarks, downloads and pin/mute flags persist as local JSON via
+  the bridge API; downloads are recorded list entries (not engine download
+  control), mute is a synced tab flag only, and load progress is the boolean
+  `loading` state from BiDi load events (no numeric percentage).
 - `cross serve` dev mode opens the shell in your default browser, not in the
   hide-chrome host window. Its page rendering has the same screenshot/input
   limits.

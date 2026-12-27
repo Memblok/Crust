@@ -3,6 +3,7 @@
 
 mod engine;
 mod features;
+mod library;
 mod privacy;
 mod server;
 mod settings;

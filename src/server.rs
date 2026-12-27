@@ -1,7 +1,9 @@
 use crate::engine::{Engine, EngineLink, GeckoEngine};
 use crate::features::{classify, search_url, BrowserState, UrlbarTarget};
+use crate::library::{Bookmarks, Downloads, History, TabFlags};
 use crate::settings::Settings;
 use crate::window::HostWindow;
+use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -324,13 +326,24 @@ fn route(
         }
         ("POST", "/api/settings") => update_settings(body, cfg),
         ("GET", "/api/status") => (200, "application/json", status_json(engine)),
-        ("GET", "/api/tabs") => (200, "application/json", tabs_json(engine)),
+        ("GET", "/api/tabs") => (200, "application/json", tabs_json(cfg, engine)),
         ("GET", "/api/view") => (200, "application/json", view_json(query, engine)),
         ("POST", "/api/open") => open_json(body, cfg, engine),
-        ("POST", "/api/navigate") => (200, "application/json", navigate_json(body, engine)),
+        ("POST", "/api/navigate") => (200, "application/json", navigate_json(body, cfg, engine)),
         ("POST", "/api/input") => (200, "application/json", input_json(body, engine)),
-        ("POST", "/api/close") => (200, "application/json", close_json(body, engine)),
+        ("POST", "/api/close") => (200, "application/json", close_json(body, cfg, engine)),
         ("POST", "/api/window") => (200, "application/json", window_json(body, window)),
+        ("GET", "/api/history") => history_json(query, cfg),
+        ("DELETE", "/api/history") => history_delete_json(query, cfg),
+        ("GET", "/api/bookmarks") => bookmarks_json(cfg),
+        ("POST", "/api/bookmarks") => bookmarks_post(body, cfg),
+        ("GET", "/api/downloads") => downloads_json(cfg),
+        ("POST", "/api/downloads") => downloads_post(body, cfg),
+        ("POST", "/api/find") => find_json(body, engine),
+        ("POST", "/api/stop") => stop_json(body, engine),
+        ("POST", "/api/duplicate") => duplicate_json(body, engine),
+        ("POST", "/api/pin") => tab_flag_json(body, cfg, "pin"),
+        ("POST", "/api/mute") => tab_flag_json(body, cfg, "mute"),
         _ => (404, "text/plain; charset=utf-8", "not found".to_string()),
     }
 }
@@ -381,9 +394,14 @@ fn status_json(engine: &EngineLink) -> String {
     }
 }
 
-fn tabs_json(engine: &EngineLink) -> String {
+fn library_path(cfg: &Config, name: &str) -> PathBuf {
+    cfg.settings_path.with_file_name(name)
+}
+
+fn tabs_json(cfg: &Config, engine: &EngineLink) -> String {
     match engine.list_targets() {
         Ok(targets) => {
+            let flags = TabFlags::load(&library_path(cfg, "tab-flags.json"));
             let tabs: Vec<serde_json::Value> = targets
                 .iter()
                 .map(|t| {
@@ -393,6 +411,9 @@ fn tabs_json(engine: &EngineLink) -> String {
                         "url": t.url,
                         "type": t.r#type,
                         "opener": t.opener,
+                        "pinned": flags.is_pinned(&t.id),
+                        "muted": flags.is_muted(&t.id),
+                        "loading": engine.is_loading(&t.id),
                     })
                 })
                 .collect();
@@ -431,13 +452,14 @@ fn view_json(query: &str, engine: &EngineLink) -> String {
             "dataUrl": format!("data:image/png;base64,{data}"),
             "title": title,
             "url": url,
+            "loading": engine.is_loading(context),
         })
         .to_string(),
         Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
     }
 }
 
-fn navigate_json(body: &[u8], engine: &EngineLink) -> String {
+fn navigate_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> String {
     let value = match parse_json(body) {
         Ok(v) => v,
         Err((_, _, msg)) => return msg,
@@ -450,6 +472,7 @@ fn navigate_json(body: &[u8], engine: &EngineLink) -> String {
         return serde_json::json!({"ok": false, "error": "missing context"}).to_string();
     };
     let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let mut visited = None;
     let result = match action {
         "back" => engine.traverse_history(context, -1),
         "forward" => engine.traverse_history(context, 1),
@@ -463,12 +486,23 @@ fn navigate_json(body: &[u8], engine: &EngineLink) -> String {
             if url.is_empty() {
                 return serde_json::json!({"ok": false, "error": "missing url"}).to_string();
             }
-            engine.navigate(context, url).map(|_| ())
+            match engine.navigate(context, url) {
+                Ok(_) => {
+                    visited = Some(url.to_string());
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
         }
         other => Err(format!("unknown navigation action '{other}'")),
     };
     match result {
-        Ok(()) => serde_json::json!({"ok": true}).to_string(),
+        Ok(()) => {
+            if let Some(url) = visited {
+                record_history(cfg, &url);
+            }
+            serde_json::json!({"ok": true, "loading": engine.is_loading(context)}).to_string()
+        }
         Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
     }
 }
@@ -503,7 +537,7 @@ fn input_json(body: &[u8], engine: &EngineLink) -> String {
     }
 }
 
-fn close_json(body: &[u8], engine: &EngineLink) -> String {
+fn close_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> String {
     let value = match parse_json(body) {
         Ok(v) => v,
         Err((_, _, msg)) => return msg,
@@ -516,7 +550,15 @@ fn close_json(body: &[u8], engine: &EngineLink) -> String {
         return serde_json::json!({"ok": false, "error": "missing context"}).to_string();
     };
     match engine.close_tab(context) {
-        Ok(()) => serde_json::json!({"ok": true}).to_string(),
+        Ok(()) => {
+            let path = library_path(cfg, "tab-flags.json");
+            let mut flags = TabFlags::load(&path);
+            if flags.is_pinned(context) || flags.is_muted(context) {
+                flags.forget(context);
+                let _ = flags.save(&path);
+            }
+            serde_json::json!({"ok": true}).to_string()
+        }
         Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
     }
 }
@@ -535,6 +577,360 @@ fn window_json(body: &[u8], window: &HostWindow) -> String {
     match result {
         Ok(()) => serde_json::json!({"ok": true}).to_string(),
         Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+    }
+}
+
+fn err_json(msg: &str) -> String {
+    serde_json::json!({ "error": msg }).to_string()
+}
+
+fn json_ok(value: serde_json::Value) -> (u16, &'static str, String) {
+    (200, "application/json", value.to_string())
+}
+
+fn json_err(msg: &str) -> (u16, &'static str, String) {
+    (
+        200,
+        "application/json",
+        serde_json::json!({"ok": false, "error": msg}).to_string(),
+    )
+}
+
+fn record_history(cfg: &Config, url: &str) {
+    let url = url.trim();
+    if url.is_empty() {
+        return;
+    }
+    let path = library_path(cfg, "history.json");
+    let mut history = History::load(&path);
+    history.add(url, "");
+    let _ = history.save(&path);
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => match (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push((high << 4) | low);
+                    i += 3;
+                }
+                _ => {
+                    out.push(b'%');
+                    i += 1;
+                }
+            },
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn history_json(query: &str, cfg: &Config) -> (u16, &'static str, String) {
+    let q = query_param(query, "q")
+        .map(percent_decode)
+        .unwrap_or_default();
+    let limit = query_param(query, "limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000);
+    let history = History::load(&library_path(cfg, "history.json"));
+    let entries = history.recent(&q, limit);
+    let count = entries.len();
+    json_ok(serde_json::json!({"ok": true, "count": count, "entries": entries}))
+}
+
+fn history_delete_json(query: &str, cfg: &Config) -> (u16, &'static str, String) {
+    let path = library_path(cfg, "history.json");
+    let mut history = History::load(&path);
+    if let Some(raw) = query_param(query, "id") {
+        let Ok(id) = raw.parse::<u64>() else {
+            return json_err("bad history id");
+        };
+        if !history.remove(id) {
+            return json_err(&format!("no history entry {id}"));
+        }
+        if let Err(e) = history.save(&path) {
+            return json_err(&format!("cannot write history: {e}"));
+        }
+        return json_ok(serde_json::json!({"ok": true, "removed": 1}));
+    }
+    let removed = history.clear();
+    if let Err(e) = history.save(&path) {
+        return json_err(&format!("cannot write history: {e}"));
+    }
+    json_ok(serde_json::json!({"ok": true, "removed": removed}))
+}
+
+fn bookmarks_json(cfg: &Config) -> (u16, &'static str, String) {
+    let store = Bookmarks::load(&library_path(cfg, "bookmarks.json"));
+    let bookmarks = store.list();
+    let count = bookmarks.len();
+    json_ok(serde_json::json!({"ok": true, "count": count, "bookmarks": bookmarks}))
+}
+
+fn bookmarks_post(body: &[u8], cfg: &Config) -> (u16, &'static str, String) {
+    let value = match parse_json(body) {
+        Ok(v) => v,
+        Err(rejected) => return rejected,
+    };
+    let path = library_path(cfg, "bookmarks.json");
+    let mut store = Bookmarks::load(&path);
+    let action = value.get("action").and_then(Value::as_str).unwrap_or("");
+    let result: Result<Value, String> = match action {
+        "add" => (|| {
+            let url = value.get("url").and_then(Value::as_str).unwrap_or("");
+            if url.trim().is_empty() {
+                return Err("missing url".to_string());
+            }
+            let title = value.get("title").and_then(Value::as_str).unwrap_or("");
+            let folder = value.get("folder").and_then(Value::as_str).unwrap_or("");
+            let mark = store
+                .add(url, title, folder)
+                .ok_or_else(|| "missing url".to_string())?;
+            store.save(&path)?;
+            Ok(serde_json::json!({"ok": true, "bookmark": mark}))
+        })(),
+        "update" => (|| {
+            let id = value
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "missing id".to_string())?;
+            let url = value.get("url").and_then(Value::as_str);
+            let title = value.get("title").and_then(Value::as_str);
+            let folder = value.get("folder").and_then(Value::as_str);
+            let mark = store
+                .update(id, url, title, folder)
+                .ok_or_else(|| format!("no bookmark {id}"))?;
+            store.save(&path)?;
+            Ok(serde_json::json!({"ok": true, "bookmark": mark}))
+        })(),
+        "remove" => (|| {
+            let id = value
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "missing id".to_string())?;
+            if !store.remove(id) {
+                return Err(format!("no bookmark {id}"));
+            }
+            store.save(&path)?;
+            Ok(serde_json::json!({"ok": true, "removed": true}))
+        })(),
+        other => Err(format!("unknown bookmark action '{other}'")),
+    };
+    match result {
+        Ok(v) => json_ok(v),
+        Err(e) => json_err(&e),
+    }
+}
+
+fn downloads_json(cfg: &Config) -> (u16, &'static str, String) {
+    let store = Downloads::load(&library_path(cfg, "downloads.json"));
+    let downloads = store.list();
+    let count = downloads.len();
+    json_ok(serde_json::json!({"ok": true, "count": count, "downloads": downloads}))
+}
+
+fn downloads_post(body: &[u8], cfg: &Config) -> (u16, &'static str, String) {
+    let value = match parse_json(body) {
+        Ok(v) => v,
+        Err(rejected) => return rejected,
+    };
+    let path = library_path(cfg, "downloads.json");
+    let mut store = Downloads::load(&path);
+    let action = value.get("action").and_then(Value::as_str).unwrap_or("");
+    match action {
+        "add" => {
+            let url = value.get("url").and_then(Value::as_str).unwrap_or("");
+            let filename = value.get("filename").and_then(Value::as_str).unwrap_or("");
+            let save_path = value.get("path").and_then(Value::as_str).unwrap_or("");
+            let status = value.get("status").and_then(Value::as_str).unwrap_or("");
+            let received = value
+                .get("received_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let total = value
+                .get("total_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let item = match store.add(url, filename, save_path, status, received, total) {
+                Ok(item) => item,
+                Err(e) => return json_err(&e),
+            };
+            if let Err(e) = store.save(&path) {
+                return json_err(&format!("cannot write downloads: {e}"));
+            }
+            json_ok(serde_json::json!({"ok": true, "download": item}))
+        }
+        "update" | "status" | "pause" | "resume" | "cancel" | "complete" | "fail" => {
+            let Some(id) = value.get("id").and_then(Value::as_u64) else {
+                return json_err("missing id");
+            };
+            let status = match action {
+                "pause" => "paused",
+                "resume" => "in_progress",
+                "cancel" => "cancelled",
+                "complete" => "completed",
+                "fail" => "failed",
+                _ => value.get("status").and_then(Value::as_str).unwrap_or(""),
+            };
+            if status.trim().is_empty() {
+                return json_err("missing status");
+            }
+            let item = match store.update_status(id, status) {
+                Ok(item) => item,
+                Err(e) => return json_err(&e),
+            };
+            if let Err(e) = store.save(&path) {
+                return json_err(&format!("cannot write downloads: {e}"));
+            }
+            json_ok(serde_json::json!({"ok": true, "download": item}))
+        }
+        "remove" => {
+            let Some(id) = value.get("id").and_then(Value::as_u64) else {
+                return json_err("missing id");
+            };
+            if !store.remove(id) {
+                return json_err(&format!("no download {id}"));
+            }
+            if let Err(e) = store.save(&path) {
+                return json_err(&format!("cannot write downloads: {e}"));
+            }
+            json_ok(serde_json::json!({"ok": true, "removed": true}))
+        }
+        "clear" => {
+            let removed = store.items.len();
+            store.items.clear();
+            if let Err(e) = store.save(&path) {
+                return json_err(&format!("cannot write downloads: {e}"));
+            }
+            json_ok(serde_json::json!({"ok": true, "removed": removed}))
+        }
+        other => json_err(&format!("unknown download action '{other}'")),
+    }
+}
+
+fn find_json(body: &[u8], engine: &EngineLink) -> (u16, &'static str, String) {
+    let value = match parse_json(body) {
+        Ok(v) => v,
+        Err(rejected) => return rejected,
+    };
+    let Some(context) = value
+        .get("context")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+    else {
+        return json_err("missing context");
+    };
+    let query = value.get("query").and_then(Value::as_str).unwrap_or("");
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+    match engine.find(
+        context,
+        query,
+        flag("backwards"),
+        flag("caseSensitive"),
+        flag("wholeWord"),
+    ) {
+        Ok(found) => json_ok(serde_json::json!({"ok": true, "found": found})),
+        Err(e) => json_err(&e),
+    }
+}
+
+fn stop_json(body: &[u8], engine: &EngineLink) -> (u16, &'static str, String) {
+    let value = match parse_json(body) {
+        Ok(v) => v,
+        Err(rejected) => return rejected,
+    };
+    let Some(context) = value
+        .get("context")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+    else {
+        return json_err("missing context");
+    };
+    match engine.stop_loading(context) {
+        Ok(()) => json_ok(serde_json::json!({"ok": true, "stopped": true, "loading": false})),
+        Err(e) => json_err(&e),
+    }
+}
+
+fn duplicate_json(body: &[u8], engine: &EngineLink) -> (u16, &'static str, String) {
+    let value = match parse_json(body) {
+        Ok(v) => v,
+        Err(rejected) => return rejected,
+    };
+    let Some(context) = value
+        .get("context")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+    else {
+        return json_err("missing context");
+    };
+    match engine.duplicate_tab(context) {
+        Ok((new_context, url)) => json_ok(serde_json::json!({
+            "ok": true,
+            "context": new_context,
+            "source": context,
+            "url": url,
+        })),
+        Err(e) => json_err(&e),
+    }
+}
+
+fn tab_flag_json(body: &[u8], cfg: &Config, kind: &str) -> (u16, &'static str, String) {
+    let value = match parse_json(body) {
+        Ok(v) => v,
+        Err(rejected) => return rejected,
+    };
+    let Some(context) = value
+        .get("context")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+    else {
+        return json_err("missing context");
+    };
+    let path = library_path(cfg, "tab-flags.json");
+    let mut flags = TabFlags::load(&path);
+    let (field, current) = if kind == "pin" {
+        ("pinned", flags.is_pinned(context))
+    } else {
+        ("muted", flags.is_muted(context))
+    };
+    let enabled = value
+        .get(field)
+        .and_then(Value::as_bool)
+        .unwrap_or(!current);
+    if kind == "pin" {
+        flags.set_pinned(context, enabled);
+    } else {
+        flags.set_muted(context, enabled);
+    }
+    if let Err(e) = flags.save(&path) {
+        return json_err(&format!("cannot write tab flags: {e}"));
+    }
+    if kind == "pin" {
+        json_ok(serde_json::json!({"ok": true, "context": context, "pinned": enabled}))
+    } else {
+        json_ok(serde_json::json!({"ok": true, "context": context, "muted": enabled}))
     }
 }
 
@@ -580,6 +976,7 @@ fn open_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> (u16, &'static s
     {
         if let Ok(final_url) = engine.navigate(context, &url) {
             state.record_visit(&url);
+            record_history(cfg, &url);
             let _ = state.save(&cfg.state_path);
             return (
                 200,
@@ -600,6 +997,7 @@ fn open_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> (u16, &'static s
             let id = state.open_tab(&url, "default");
             state.set_engine_id(id, &context);
             state.record_visit(&url);
+            record_history(cfg, &url);
             let _ = state.save(&cfg.state_path);
             return (
                 200,
@@ -634,12 +1032,14 @@ fn open_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> (u16, &'static s
                 Ok(pid) => {
                     let id = state.open_tab(&url, "default");
                     state.record_visit(&url);
+                    record_history(cfg, &url);
                     let _ = state.save(&cfg.state_path);
                     format!("launched engine (pid {pid}) for tab {id}: {url}")
                 }
                 Err(e) => {
                     let id = state.open_tab(&url, "default");
                     state.record_visit(&url);
+                    record_history(cfg, &url);
                     let _ = state.save(&cfg.state_path);
                     format!("tab {id} recorded, engine not launched: {e}")
                 }
@@ -663,14 +1063,42 @@ fn engine_port_responding(port: u16) -> bool {
     .is_ok()
 }
 
-fn err_json(msg: &str) -> String {
-    serde_json::json!({ "error": msg }).to_string()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::engine_port_responding;
+    use super::*;
     use std::net::TcpListener;
+
+    fn temp_cfg(name: &str) -> Config {
+        let dir = std::env::temp_dir().join(format!("cross-server-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Config {
+            shell_html: "<html></html>".to_string(),
+            settings_path: dir.join("settings.toml"),
+            state_path: dir.join("state.json"),
+            port: 9223,
+            rdp_port: 1,
+            open_browser: false,
+        }
+    }
+
+    fn call(cfg: &Config, method: &str, path: &str, body: &str) -> Value {
+        let engine = EngineLink::new(cfg.rdp_port);
+        let window = HostWindow::new();
+        let (status, _, payload) = route(
+            method,
+            path,
+            body.as_bytes(),
+            cfg,
+            &cfg.shell_html,
+            &engine,
+            &window,
+        );
+        assert_eq!(
+            status, 200,
+            "unexpected status for {method} {path}: {payload}"
+        );
+        serde_json::from_str(&payload).unwrap()
+    }
 
     #[test]
     fn engine_port_probe_detects_listener() {
@@ -679,5 +1107,160 @@ mod tests {
         assert!(engine_port_responding(port));
         drop(listener);
         assert!(!engine_port_responding(port));
+    }
+
+    #[test]
+    fn percent_decode_handles_query_escapes() {
+        assert_eq!(percent_decode("rust+lang%20x%2Fy"), "rust lang x/y");
+        assert_eq!(percent_decode("bad%zz%"), "bad%zz%");
+    }
+
+    #[test]
+    fn history_endpoint_filters_and_deletes() {
+        let cfg = temp_cfg("history");
+        record_history(&cfg, "https://example.com/a");
+        record_history(&cfg, "https://rust-lang.org");
+        record_history(&cfg, "  ");
+
+        let all = call(&cfg, "GET", "/api/history", "");
+        assert_eq!(all["ok"], true);
+        assert_eq!(all["count"], 2);
+
+        let found = call(&cfg, "GET", "/api/history?q=rust%20lang", "");
+        assert_eq!(found["count"], 0);
+        let found = call(&cfg, "GET", "/api/history?q=rust+lang", "");
+        assert_eq!(found["count"], 0);
+        let rust = call(&cfg, "GET", "/api/history?q=rust&limit=1", "");
+        assert_eq!(rust["count"], 1);
+        assert_eq!(rust["entries"][0]["url"], "https://rust-lang.org");
+
+        let id = rust["entries"][0]["id"].as_u64().unwrap();
+        let removed = call(&cfg, "DELETE", &format!("/api/history?id={id}"), "");
+        assert_eq!(removed["removed"], 1);
+        let missing = call(&cfg, "DELETE", &format!("/api/history?id={id}"), "");
+        assert_eq!(missing["ok"], false);
+
+        let cleared = call(&cfg, "DELETE", "/api/history", "");
+        assert_eq!(cleared["removed"], 1);
+        assert_eq!(call(&cfg, "GET", "/api/history", "")["count"], 0);
+        let _ = std::fs::remove_dir_all(cfg.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn bookmarks_endpoint_adds_updates_and_removes() {
+        let cfg = temp_cfg("bookmarks");
+        let added = call(
+            &cfg,
+            "POST",
+            "/api/bookmarks",
+            r#"{"action":"add","url":"https://example.com","title":"Example"}"#,
+        );
+        assert_eq!(added["ok"], true);
+        let id = added["bookmark"]["id"].as_u64().unwrap();
+        assert_eq!(added["bookmark"]["folder"], "Bookmarks");
+
+        let updated = call(
+            &cfg,
+            "POST",
+            "/api/bookmarks",
+            &format!(r#"{{"action":"update","id":{id},"title":"New","folder":"Work"}}"#),
+        );
+        assert_eq!(updated["bookmark"]["title"], "New");
+        assert_eq!(updated["bookmark"]["folder"], "Work");
+
+        let list = call(&cfg, "GET", "/api/bookmarks", "");
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["bookmarks"][0]["url"], "https://example.com");
+
+        let removed = call(
+            &cfg,
+            "POST",
+            "/api/bookmarks",
+            &format!(r#"{{"action":"remove","id":{id}}}"#),
+        );
+        assert_eq!(removed["removed"], true);
+        assert_eq!(call(&cfg, "GET", "/api/bookmarks", "")["count"], 0);
+        let bad = call(&cfg, "POST", "/api/bookmarks", r#"{"action":"bogus"}"#);
+        assert_eq!(bad["ok"], false);
+        let _ = std::fs::remove_dir_all(cfg.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn downloads_endpoint_controls_status() {
+        let cfg = temp_cfg("downloads");
+        let added = call(
+            &cfg,
+            "POST",
+            "/api/downloads",
+            r#"{"action":"add","url":"https://example.com/files/a.pdf","total_bytes":100}"#,
+        );
+        assert_eq!(added["ok"], true);
+        assert_eq!(added["download"]["filename"], "a.pdf");
+        assert_eq!(added["download"]["status"], "in_progress");
+        let id = added["download"]["id"].as_u64().unwrap();
+
+        for (action, status) in [
+            ("pause", "paused"),
+            ("resume", "in_progress"),
+            ("cancel", "cancelled"),
+            ("complete", "completed"),
+            ("fail", "failed"),
+        ] {
+            let res = call(
+                &cfg,
+                "POST",
+                "/api/downloads",
+                &format!(r#"{{"action":"{action}","id":{id}}}"#),
+            );
+            assert_eq!(res["ok"], true);
+            assert_eq!(res["download"]["status"], status);
+        }
+        let list = call(&cfg, "GET", "/api/downloads", "");
+        assert_eq!(list["count"], 1);
+        let cleared = call(&cfg, "POST", "/api/downloads", r#"{"action":"clear"}"#);
+        assert_eq!(cleared["removed"], 1);
+        assert_eq!(call(&cfg, "GET", "/api/downloads", "")["count"], 0);
+        let missing = call(
+            &cfg,
+            "POST",
+            "/api/downloads",
+            r#"{"action":"pause","id":999}"#,
+        );
+        assert_eq!(missing["ok"], false);
+        let _ = std::fs::remove_dir_all(cfg.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn pin_and_mute_endpoints_toggle_flags() {
+        let cfg = temp_cfg("flags");
+        let pinned = call(&cfg, "POST", "/api/pin", r#"{"context":"ctx-1"}"#);
+        assert_eq!(pinned["pinned"], true);
+        let pinned = call(&cfg, "POST", "/api/pin", r#"{"context":"ctx-1"}"#);
+        assert_eq!(pinned["pinned"], false);
+        let pinned = call(
+            &cfg,
+            "POST",
+            "/api/pin",
+            r#"{"context":"ctx-1","pinned":true}"#,
+        );
+        assert_eq!(pinned["pinned"], true);
+        let muted = call(&cfg, "POST", "/api/mute", r#"{"context":"ctx-1"}"#);
+        assert_eq!(muted["muted"], true);
+
+        let flags = TabFlags::load(&library_path(&cfg, "tab-flags.json"));
+        assert!(flags.is_pinned("ctx-1"));
+        assert!(flags.is_muted("ctx-1"));
+        let missing = call(&cfg, "POST", "/api/mute", "{}");
+        assert_eq!(missing["ok"], false);
+        let _ = std::fs::remove_dir_all(cfg.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn bridge_endpoints_validate_context() {
+        let cfg = temp_cfg("validate");
+        assert_eq!(call(&cfg, "POST", "/api/find", "{}")["ok"], false);
+        assert_eq!(call(&cfg, "POST", "/api/stop", "{}")["ok"], false);
+        assert_eq!(call(&cfg, "POST", "/api/duplicate", "{}")["ok"], false);
+        let _ = std::fs::remove_dir_all(cfg.settings_path.parent().unwrap());
     }
 }
