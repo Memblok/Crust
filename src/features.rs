@@ -99,7 +99,10 @@ impl BrowserState {
     /// Tabs of one workspace, in tab order.
     #[cfg(test)]
     pub fn workspace_tabs(&self, workspace: &str) -> Vec<&Tab> {
-        self.tabs.iter().filter(|t| t.workspace == workspace).collect()
+        self.tabs
+            .iter()
+            .filter(|t| t.workspace == workspace)
+            .collect()
     }
 
     pub fn record_visit(&mut self, url: &str) {
@@ -110,7 +113,10 @@ impl BrowserState {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, serde_json::to_vec_pretty(self).expect("state serializes"))
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(self).expect("state serializes"),
+        )
     }
 
     pub fn load(path: &Path) -> Self {
@@ -221,9 +227,7 @@ impl Workspaces {
             map.insert(name.clone(), Vec::new());
         }
         for tab in &state.tabs {
-            map.entry(tab.workspace.clone())
-                .or_default()
-                .push(tab.id);
+            map.entry(tab.workspace.clone()).or_default().push(tab.id);
         }
         map
     }

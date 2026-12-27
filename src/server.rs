@@ -4,8 +4,8 @@ use crate::settings::Settings;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub struct Config {
     pub shell_html: String,
@@ -23,8 +23,12 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
-    pub fn stop(&self) { self.stop.store(true, Ordering::Relaxed); }
-    pub fn close_engine(&self) { let _ = self.engine.close_browser(); }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+    pub fn close_engine(&self) {
+        let _ = self.engine.close_browser();
+    }
     /// Navigate the engine's startup blank tab to `url` and close any extra
     /// startup contexts, leaving exactly one clean engine tab.
     pub fn open_initial_tab(&self, url: &str) -> Result<(), String> {
@@ -58,7 +62,9 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
     println!("crust shell: {url}  (Ctrl+C to stop)");
 
     if cfg.open_browser {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn();
     }
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -96,23 +102,36 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
             }
         }
     });
-    Ok(ServerHandle { url, stop, engine: engine_handle })
+    Ok(ServerHandle {
+        url,
+        stop,
+        engine: engine_handle,
+    })
 }
 
 pub fn serve(cfg: Config) -> Result<(), String> {
     let handle = start(cfg)?;
     // block forever (Ctrl+C exits process)
     println!("Press Ctrl+C to stop.");
-    loop { std::thread::sleep(std::time::Duration::from_secs(3600)); let _ = &handle; }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+        let _ = &handle;
+    }
 }
 
 fn bind_port(preferred: u16) -> Result<TcpListener, String> {
     // try preferred, then a few nearby ports
     let mut candidates = vec![preferred];
-    for p in preferred+1..=preferred+10 { candidates.push(p); }
-    if preferred != 9223 { candidates.push(9223); }
+    for p in preferred + 1..=preferred + 10 {
+        candidates.push(p);
+    }
+    if preferred != 9223 {
+        candidates.push(9223);
+    }
     for p in candidates {
-        if let Ok(l) = TcpListener::bind(("127.0.0.1", p)) { return Ok(l); }
+        if let Ok(l) = TcpListener::bind(("127.0.0.1", p)) {
+            return Ok(l);
+        }
     }
     TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("cannot bind local port: {e}"))
 }
@@ -160,10 +179,18 @@ struct Request {
 
 fn guard_request(req: &Request, port: u16) -> Option<(u16, &'static str, String)> {
     if !host_is_local(&req.host, port) || !origin_is_allowed(&req.origin, port) {
-        return Some((403, "application/json", err_json("request is not from the local shell")));
+        return Some((
+            403,
+            "application/json",
+            err_json("request is not from the local shell"),
+        ));
     }
     if req.method == "POST" && !is_json(&req.content_type) {
-        return Some((415, "application/json", err_json("Content-Type must be application/json")));
+        return Some((
+            415,
+            "application/json",
+            err_json("Content-Type must be application/json"),
+        ));
     }
     None
 }
@@ -195,11 +222,17 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break pos; }
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
         let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-        if n == 0 { return Err("connection closed before headers".to_string()); }
+        if n == 0 {
+            return Err("connection closed before headers".to_string());
+        }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > 64 * 1024 { return Err("request headers too large".to_string()); }
+        if buf.len() > 64 * 1024 {
+            return Err("request headers too large".to_string());
+        }
     };
 
     let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
@@ -216,22 +249,38 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let v = v.trim();
-            if k.eq_ignore_ascii_case("content-length") { content_length = v.parse().unwrap_or(0); }
-            else if k.eq_ignore_ascii_case("host") { host = v.to_string(); }
-            else if k.eq_ignore_ascii_case("origin") { origin = v.to_string(); }
-            else if k.eq_ignore_ascii_case("content-type") { content_type = v.to_string(); }
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("host") {
+                host = v.to_string();
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin = v.to_string();
+            } else if k.eq_ignore_ascii_case("content-type") {
+                content_type = v.to_string();
+            }
         }
     }
 
     let mut body = buf[header_end + 4..].to_vec();
     while body.len() < content_length {
         let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         body.extend_from_slice(&chunk[..n]);
-        if body.len() > 1024 * 1024 { return Err("request body too large".to_string()); }
+        if body.len() > 1024 * 1024 {
+            return Err("request body too large".to_string());
+        }
     }
     body.truncate(content_length);
-    Ok(Request { method, path, host, origin, content_type, body })
+    Ok(Request {
+        method,
+        path,
+        host,
+        origin,
+        content_type,
+        body,
+    })
 }
 
 fn route(
@@ -247,7 +296,11 @@ fn route(
         ("GET", "/") => (200, "text/html; charset=utf-8", shell.to_string()),
         ("GET", "/api/settings") => {
             let s = Settings::load(&cfg.settings_path);
-            (200, "application/json", serde_json::to_string(&s).unwrap_or_else(|_| "{}".to_string()))
+            (
+                200,
+                "application/json",
+                serde_json::to_string(&s).unwrap_or_else(|_| "{}".to_string()),
+            )
         }
         ("POST", "/api/settings") => update_settings(body, cfg),
         ("GET", "/api/status") => (200, "application/json", status_json(engine)),
@@ -268,7 +321,13 @@ fn update_settings(body: &[u8], cfg: &Config) -> (u16, &'static str, String) {
     };
     let obj = match value.as_object() {
         Some(o) => o,
-        None => return (400, "application/json", err_json("settings must be a JSON object")),
+        None => {
+            return (
+                400,
+                "application/json",
+                err_json("settings must be a JSON object"),
+            )
+        }
     };
     let mut s = Settings::load(&cfg.settings_path);
     for (key, val) in obj {
@@ -281,14 +340,24 @@ fn update_settings(body: &[u8], cfg: &Config) -> (u16, &'static str, String) {
         }
     }
     if let Err(e) = s.save(&cfg.settings_path) {
-        return (500, "application/json", err_json(&format!("cannot write settings: {e}")));
+        return (
+            500,
+            "application/json",
+            err_json(&format!("cannot write settings: {e}")),
+        );
     }
-    (200, "application/json", serde_json::to_string(&s).unwrap_or_else(|_| "{}".to_string()))
+    (
+        200,
+        "application/json",
+        serde_json::to_string(&s).unwrap_or_else(|_| "{}".to_string()),
+    )
 }
 
 fn status_json(engine: &EngineLink) -> String {
     match engine.list_targets() {
-        Ok(targets) => serde_json::json!({"engine": "connected", "tabs": targets.len()}).to_string(),
+        Ok(targets) => {
+            serde_json::json!({"engine": "connected", "tabs": targets.len()}).to_string()
+        }
         Err(_) => serde_json::json!({"engine": "offline", "tabs": 0}).to_string(),
     }
 }
@@ -296,15 +365,18 @@ fn status_json(engine: &EngineLink) -> String {
 fn tabs_json(engine: &EngineLink) -> String {
     match engine.list_targets() {
         Ok(targets) => {
-            let tabs: Vec<serde_json::Value> = targets.iter().map(|t| {
-                serde_json::json!({
-                    "id": t.id,
-                    "title": t.title,
-                    "url": t.url,
-                    "type": t.r#type,
-                    "opener": t.opener,
+            let tabs: Vec<serde_json::Value> = targets
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id,
+                        "title": t.title,
+                        "url": t.url,
+                        "type": t.r#type,
+                        "opener": t.opener,
+                    })
                 })
-            }).collect();
+                .collect();
             serde_json::json!({"ok": true, "tabs": tabs}).to_string()
         }
         Err(e) => serde_json::json!({"ok": false, "error": e, "tabs": []}).to_string(),
@@ -327,8 +399,12 @@ fn view_json(query: &str, engine: &EngineLink) -> String {
     let Some(context) = query_param(query, "context").filter(|c| !c.is_empty()) else {
         return serde_json::json!({"ok": false, "error": "missing context"}).to_string();
     };
-    let width = query_param(query, "w").and_then(|v| v.parse().ok()).unwrap_or(800);
-    let height = query_param(query, "h").and_then(|v| v.parse().ok()).unwrap_or(600);
+    let width = query_param(query, "w")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(800);
+    let height = query_param(query, "h")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
     match engine.snapshot(context, width, height) {
         Ok((data, title, url)) => serde_json::json!({
             "ok": true,
@@ -347,7 +423,11 @@ fn navigate_json(body: &[u8], engine: &EngineLink) -> String {
         Ok(v) => v,
         Err((_, _, msg)) => return msg,
     };
-    let Some(context) = value.get("context").and_then(|v| v.as_str()).filter(|c| !c.is_empty()) else {
+    let Some(context) = value
+        .get("context")
+        .and_then(|v| v.as_str())
+        .filter(|c| !c.is_empty())
+    else {
         return serde_json::json!({"ok": false, "error": "missing context"}).to_string();
     };
     let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
@@ -356,7 +436,11 @@ fn navigate_json(body: &[u8], engine: &EngineLink) -> String {
         "forward" => engine.traverse_history(context, 1),
         "reload" => engine.reload(context),
         "navigate" => {
-            let url = value.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let url = value
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if url.is_empty() {
                 return serde_json::json!({"ok": false, "error": "missing url"}).to_string();
             }
@@ -375,7 +459,11 @@ fn input_json(body: &[u8], engine: &EngineLink) -> String {
         Ok(v) => v,
         Err((_, _, msg)) => return msg,
     };
-    let Some(context) = value.get("context").and_then(|v| v.as_str()).filter(|c| !c.is_empty()) else {
+    let Some(context) = value
+        .get("context")
+        .and_then(|v| v.as_str())
+        .filter(|c| !c.is_empty())
+    else {
         return serde_json::json!({"ok": false, "error": "missing context"}).to_string();
     };
     let Some(actions) = value.get("actions").filter(|v| v.is_array()) else {
@@ -383,7 +471,11 @@ fn input_json(body: &[u8], engine: &EngineLink) -> String {
     };
     // Wheel and keyboard actions land on the engine window's focused tab, so
     // bring the target tab forward first when the shell asks for it.
-    if value.get("activate").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if value
+        .get("activate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         let _ = engine.activate(context);
     }
     match engine.perform_actions(context, actions) {
@@ -397,7 +489,11 @@ fn close_json(body: &[u8], engine: &EngineLink) -> String {
         Ok(v) => v,
         Err((_, _, msg)) => return msg,
     };
-    let Some(context) = value.get("context").and_then(|v| v.as_str()).filter(|c| !c.is_empty()) else {
+    let Some(context) = value
+        .get("context")
+        .and_then(|v| v.as_str())
+        .filter(|c| !c.is_empty())
+    else {
         return serde_json::json!({"ok": false, "error": "missing context"}).to_string();
     };
     match engine.close_tab(context) {
@@ -411,7 +507,11 @@ fn open_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> (u16, &'static s
         Ok(v) => v,
         Err(rejected) => return rejected,
     };
-    let input = value.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let input = value
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     if input.is_empty() {
         return (400, "application/json", err_json("missing url"));
     }
@@ -431,10 +531,17 @@ fn open_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> (u16, &'static s
             );
         }
     };
-    let gecko = GeckoEngine { binary, remote_debugging_port: s.remote_debugging_port };
+    let gecko = GeckoEngine {
+        binary,
+        remote_debugging_port: s.remote_debugging_port,
+    };
 
     // Navigating a tab that already has an engine context keeps its history.
-    if let Some(context) = value.get("context").and_then(|v| v.as_str()).filter(|c| !c.is_empty()) {
+    if let Some(context) = value
+        .get("context")
+        .and_then(|v| v.as_str())
+        .filter(|c| !c.is_empty())
+    {
         if let Ok(final_url) = engine.navigate(context, &url) {
             state.record_visit(&url);
             let _ = state.save(&cfg.state_path);
