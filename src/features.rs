@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn session_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("crust-session-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cross-session-{}", std::process::id()));
         let path = dir.join("state.json");
         let mut s = BrowserState::default();
         s.open_tab("https://example.com", "work");

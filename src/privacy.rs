@@ -1,8 +1,8 @@
-//! Zero-telemetry Gecko profile policy for C J O X D U.
+//! Zero-telemetry Gecko profile policy for Cross.
 //! Every pref below is written into the Gecko profile's `user.js` on each
 //! engine launch, so a fresh or reused profile starts locked down.
 //! Locked here means set via `user_pref` on every launch; true Firefox policy
-//! locking additionally needs `policies.json`, which crust does not ship.
+//! locking additionally needs `policies.json`, which Cross does not ship.
 //! Pref sources: shipped Zen 1.24.1b `defaults/preferences/firefox.js` (REA)
 //! plus Brave-style strict tracking/fingerprint blocking.
 

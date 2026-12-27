@@ -1,4 +1,4 @@
-//! cjoxdu - a Rust browser shell hosted in an installed Gecko browser.
+//! cross - a Rust browser shell hosted in an installed Gecko browser.
 //! Pages render in a headless Gecko engine; the shell runs in a chrome-hidden Gecko window.
 
 mod engine;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const EMBEDDED_SHELL: &str = include_str!("../crust-shell.html");
+const EMBEDDED_SHELL: &str = include_str!("../cross-shell.html");
 
 const HOST_USER_CHROME: &str = r#"
 #navigator-toolbox, #TabsToolbar, #nav-bar, #PersonalToolbar, #sidebar-box, #sidebar-main, #sidebar-splitter, #browser-bottombox { display: none !important; }
@@ -38,7 +38,7 @@ fn data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("cjoxdu")
+        .join("cross")
 }
 
 fn settings_path() -> PathBuf {
@@ -55,12 +55,12 @@ fn workspaces_path() -> PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Double-click / no args: open the Gecko-hosted cjoxdu shell.
+    // Double-click / no args: open the Gecko-hosted cross shell.
     if args.is_empty() {
         return match gui_cmd(&[]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("cjoxdu: {err}");
+                eprintln!("cross: {err}");
                 ExitCode::FAILURE
             }
         };
@@ -68,7 +68,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("cjoxdu: {err}");
+            eprintln!("cross: {err}");
             ExitCode::FAILURE
         }
     }
@@ -93,21 +93,21 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 const USAGE: &str = "usage:
-  cjoxdu
-  cjoxdu gui [--url <url or search>]
-  cjoxdu serve [--shell <path>] [--port <n>]
-  cjoxdu settings show
-  cjoxdu settings get <key>
-  cjoxdu settings set <key> <value>
-  cjoxdu open <url or search text>
-  cjoxdu tab list
-  cjoxdu tab new <url> [workspace]
-  cjoxdu tab close <id>
-  cjoxdu tab switch <id>
-  cjoxdu workspace list
-  cjoxdu workspace new <name>
-  cjoxdu session save
-  cjoxdu session load";
+  cross
+  cross gui [--url <url or search>]
+  cross serve [--shell <path>] [--port <n>]
+  cross settings show
+  cross settings get <key>
+  cross settings set <key> <value>
+  cross open <url or search text>
+  cross tab list
+  cross tab new <url> [workspace]
+  cross tab close <id>
+  cross tab switch <id>
+  cross workspace list
+  cross workspace new <name>
+  cross session save
+  cross session load";
 
 fn settings_cmd(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -148,7 +148,7 @@ fn open_cmd(args: &[String]) -> Result<(), String> {
     let id = state.open_tab(&url, "default");
     state.record_visit(&url);
     state.save(&state_path()).map_err(|e| e.to_string())?;
-    println!("opening tab {id} in cjoxdu: {url}");
+    println!("opening tab {id} in cross: {url}");
     launch_gui(Some(url))
 }
 
@@ -180,7 +180,7 @@ fn tab_cmd(args: &[String]) -> Result<(), String> {
             save_workspaces(&workspaces)?;
             let id = state.open_tab(url, ws);
             state.save(&state_path()).map_err(|e| e.to_string())?;
-            println!("recorded tab {id} in workspace '{ws}' (open it in the browser with: cjoxdu open {url})");
+            println!("recorded tab {id} in workspace '{ws}' (open it in the browser with: cross open {url})");
             Ok(())
         }
         ["close", raw] => {
@@ -333,7 +333,7 @@ fn resolve_gecko_binary(settings: &Settings) -> Result<PathBuf, String> {
             .is_some_and(|n| n.eq_ignore_ascii_case("zen.exe"))
         {
             return Err(
-                "engine_path points to Zen. cjoxdu uses plain Gecko (Mozilla Firefox); set engine_path to firefox.exe."
+                "engine_path points to Zen. cross uses plain Gecko (Mozilla Firefox); set engine_path to firefox.exe."
                     .to_string(),
             );
         }
@@ -341,32 +341,16 @@ fn resolve_gecko_binary(settings: &Settings) -> Result<PathBuf, String> {
             return Ok(configured.clone());
         }
         return Err(format!(
-            "engine_path '{}' was not found. Set a valid Gecko binary with: cjoxdu settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"",
+            "engine_path '{}' was not found. Set a valid Gecko binary with: cross settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"",
             configured.display()
         ));
     }
-    // Prefer cjoxdu's own source-built Gecko runtime over any installed Firefox.
+    // Prefer system environment overrides and installed Firefox.
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(path) = std::env::var_os("CJOXDU_GECKO_BIN") {
+    if let Some(path) = std::env::var_os("CROSS_GECKO_BIN") {
         candidates.push(PathBuf::from(path));
     }
-    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push(
-            PathBuf::from(&dir)
-                .join("cjoxdu")
-                .join("engine")
-                .join("firefox.exe"),
-        );
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("engine").join("firefox.exe"));
-        }
-    }
-    candidates.push(PathBuf::from(
-        r"C:\crust-gecko\obj-crust\dist\bin\firefox.exe",
-    ));
-    // Installed plain Firefox is only a fallback when no cjoxdu-built runtime exists.
+    // Installed plain Firefox is the engine for Cross.
     if let Some(dir) = std::env::var_os("ProgramFiles") {
         candidates.push(
             PathBuf::from(dir)
@@ -402,7 +386,7 @@ fn resolve_gecko_binary(settings: &Settings) -> Result<PathBuf, String> {
         );
     }
     candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
-        "Gecko engine was not found. Set engine_path with: cjoxdu settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"".to_string()
+        "Gecko engine was not found. Set engine_path with: cross settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"".to_string()
     })
 }
 
@@ -580,10 +564,10 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
     if let Err(e) = host_client.navigate(&shell_context, &server.url) {
         server.stop();
         server.close_engine();
-        return Err(format!("cannot load cjoxdu shell in Gecko window: {e}"));
+        return Err(format!("cannot load cross shell in Gecko window: {e}"));
     }
     // Firefox can open extra startup tabs after our first tree read. Keep only
-    // the window hosting the cjoxdu shell.
+    // the window hosting the cross shell.
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(250));
         if let Ok(targets) = host_client.get_tree() {
@@ -593,11 +577,11 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
         }
     }
 
-    // Keep the host BiDi session alive and exit cjoxdu when the window closes.
+    // Keep the host BiDi session alive and exit cross when the window closes.
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if let Err(e) = host_client.get_tree() {
-            eprintln!("cjoxdu: shell window closed ({e})");
+            eprintln!("cross: shell window closed ({e})");
             break;
         }
     }

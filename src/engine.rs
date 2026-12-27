@@ -1,4 +1,4 @@
-//! Engine backends. cjoxdu itself is the shell: rendering, networking and sandboxing
+//! Engine backends. cross itself is the shell: rendering, networking and sandboxing
 //! stay inside the engine process.
 
 use crate::privacy::ZERO_TELEMETRY_USER_JS;
@@ -385,7 +385,7 @@ impl EngineLink {
         self.with_client(|c| c.perform_actions(context, actions))
     }
 
-    /// Ask the engine to exit through BiDi; used when the cjoxdu shell window closes.
+    /// Ask the engine to exit through BiDi; used when the cross shell window closes.
     pub fn close_browser(&self) -> Result<(), String> {
         self.with_client(|c| c.close_browser())
     }
@@ -469,7 +469,7 @@ impl Engine for GeckoEngine {
     fn launch(&self, url: &str, profile_dir: &std::path::Path) -> std::io::Result<u32> {
         std::fs::create_dir_all(profile_dir)?;
         // Firefox may restore a crashed session even with startup.page = 0, so
-        // disable crash restore here and let cjoxdu supply the initial tab.
+        // disable crash restore here and let cross supply the initial tab.
         std::fs::write(
             profile_dir.join("user.js"),
             format!("{ZERO_TELEMETRY_USER_JS}{ENGINE_USER_JS}"),
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn clear_session_restore_drops_crash_state_but_keeps_profile_data() {
-        let dir = std::env::temp_dir().join(format!("crust-engine-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cross-engine-test-{}", std::process::id()));
         let backups = dir.join("sessionstore-backups");
         std::fs::create_dir_all(&backups).unwrap();
         std::fs::write(dir.join("sessionstore.jsonlz4"), b"stale").unwrap();

@@ -59,7 +59,7 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
     let listener = bind_port(cfg.port)?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let url = format!("http://127.0.0.1:{port}/");
-    println!("crust shell: {url}  (Ctrl+C to stop)");
+    println!("Cross shell: {url}  (Ctrl+C to stop)");
 
     if cfg.open_browser {
         let _ = std::process::Command::new("cmd")
@@ -84,11 +84,11 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
                     let engine = Arc::clone(&engine);
                     std::thread::spawn(move || {
                         if let Err(e) = stream.set_nonblocking(false) {
-                            eprintln!("crust: request error: {e}");
+                            eprintln!("cross: request error: {e}");
                             return;
                         }
                         if let Err(e) = respond(stream, &shell, &cfg, &engine) {
-                            eprintln!("crust: request error: {e}");
+                            eprintln!("cross: request error: {e}");
                         }
                     });
                 }
@@ -96,7 +96,7 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 Err(e) => {
-                    eprintln!("crust: accept error: {e}");
+                    eprintln!("cross: accept error: {e}");
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
             }

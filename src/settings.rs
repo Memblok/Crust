@@ -1,4 +1,4 @@
-//! Persistent settings for cjoxdu. Loaded from `settings.toml`, written back on change.
+//! Persistent settings for cross. Loaded from `settings.toml`, written back on change.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -11,7 +11,7 @@ pub struct Settings {
     pub engine_path: PathBuf,
     /// Profile directory handed to the headless Gecko engine.
     pub profile_dir: PathBuf,
-    /// Port for the Gecko remote agent used by the headless engine and `cjoxdu serve`.
+    /// Port for the Gecko remote agent used by the headless engine and `cross serve`.
     pub remote_debugging_port: u16,
     /// `{}` is replaced with the encoded query.
     pub search_template: String,
@@ -55,7 +55,7 @@ fn dirs_profile() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("cjoxdu")
+        .join("cross")
         .join("gecko-profile")
 }
 
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn defaults_roundtrip_through_toml() {
-        let dir = std::env::temp_dir().join(format!("crust-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cross-test-{}", std::process::id()));
         let path = dir.join("settings.toml");
         let mut s = Settings::default();
         s.set("vertical_tabs", "false").unwrap();
