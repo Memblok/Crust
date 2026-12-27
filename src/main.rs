@@ -1,21 +1,45 @@
-//! crust - a Rust browser shell around a Gecko engine.
+//! cjoxdu - a Rust browser shell hosted in an installed Gecko browser.
+//! Pages render in a headless Gecko engine; the shell runs in a chrome-hidden Gecko window.
 
 mod engine;
 mod features;
+mod privacy;
 mod server;
 mod settings;
 
-use engine::{Engine, GeckoEngine};
-use features::{classify, BrowserState, UrlbarTarget, Workspaces};
+use engine::{BiDiClient, Engine, GeckoEngine};
+use features::{resolve_input, BrowserState, Workspaces};
+use privacy::ZERO_TELEMETRY_USER_JS;
 use settings::Settings;
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+const EMBEDDED_SHELL: &str = include_str!("../crust-shell.html");
+
+const HOST_USER_CHROME: &str = r#"
+#navigator-toolbox, #TabsToolbar, #nav-bar, #PersonalToolbar, #sidebar-box, #sidebar-main, #sidebar-splitter, #browser-bottombox { display: none !important; }
+#browser, #appcontent, #tabbrowser-tabbox, #tabbrowser-tabpanels { padding: 0 !important; margin: 0 !important; }
+"#;
+
+const HOST_USER_JS: &str = r#"
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.aboutwelcome.skipped", true);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("app.normandy.enabled", false);
+user_pref("browser.startup.page", 0);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.tabs.warnOnClose", false);
+"#;
 
 fn data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("crust")
+        .join("cjoxdu")
 }
 
 fn settings_path() -> PathBuf {
@@ -32,7 +56,7 @@ fn workspaces_path() -> PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Double-click / no args: open native GUI window.
+    // Double-click / no args: open the Gecko-hosted crust shell.
     if args.is_empty() {
         return match gui_cmd(&[]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -46,19 +70,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-
-fn resolve_shell_path() -> Result<PathBuf, String> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p = dir.join("crust-shell.html");
-            if p.exists() { return Ok(p); }
-        }
-    }
-    let p = std::env::current_dir().map_err(|e| e.to_string())?.join("crust-shell.html");
-    if p.exists() { return Ok(p); }
-    Err("crust-shell.html not found next to crust.exe or in the current folder. Put crust-shell.html beside crust.exe, then run again.".to_string())
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -81,7 +92,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
 const USAGE: &str = "usage:
   crust
-  crust gui [--port <n>]
+  crust gui [--url <url or search>]
   crust serve [--shell <path>] [--port <n>]
   crust settings show
   crust settings get <key>
@@ -91,7 +102,6 @@ const USAGE: &str = "usage:
   crust tab new <url> [workspace]
   crust tab close <id>
   crust tab switch <id>
-  crust tab activate <id>
   crust workspace list
   crust workspace new <name>
   crust session save
@@ -126,78 +136,24 @@ fn open_cmd(args: &[String]) -> Result<(), String> {
     }
     let input = args.join(" ");
     let s = Settings::load(&settings_path());
+    let url = resolve_input(&input, &s).ok_or("missing url or search text")?;
+
     let mut state = BrowserState::load(&state_path());
-
-    let target = classify(&input);
-    let url = match target {
-        UrlbarTarget::Url(url) => url,
-        UrlbarTarget::Search(query) => features::search_url(&query, &s.search_template),
-    };
-
-    let gecko = GeckoEngine {
-        binary: s.engine_path.clone(),
-        remote_debugging_port: s.remote_debugging_port,
-    };
-    let rdp = gecko.rdp();
-    match rdp.new_target(&url) {
-        Ok(t) => {
-            let id = state.open_tab(&url, "default");
-            state.set_engine_id(id, &t.id);
-            state.record_visit(&url);
-            state.save(&state_path()).map_err(|e| e.to_string())?;
-            println!("opened in running engine: {}", t.url);
-        }
-        Err(_) => match gecko.launch(&url, &s.profile_dir) {
-            Ok(pid) => {
-                let id = state.open_tab(&url, "default");
-                state.record_visit(&url);
-                state.save(&state_path()).map_err(|e| e.to_string())?;
-                println!("launched {} engine (pid {pid}) for tab {id}: {url}", gecko.name());
-            }
-            Err(e) => {
-                let id = state.open_tab(&url, "default");
-                state.record_visit(&url);
-                state.save(&state_path()).map_err(|e| e.to_string())?;
-                println!("tab {id} recorded, engine not launched: {e}");
-            }
-        },
-    }
-    Ok(())
+    let id = state.open_tab(&url, "default");
+    state.record_visit(&url);
+    state.save(&state_path()).map_err(|e| e.to_string())?;
+    println!("opening tab {id} in crust: {url}");
+    launch_gui(Some(url))
 }
 
+/// Local session bookkeeping only. Live tabs belong to the running Gecko engine.
 fn tab_cmd(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let s = Settings::load(&settings_path());
-    let gecko = GeckoEngine {
-        binary: s.engine_path.clone(),
-        remote_debugging_port: s.remote_debugging_port,
-    };
-    let rdp = gecko.rdp();
     let mut state = BrowserState::load(&state_path());
-
     match args.as_slice() {
         ["list"] => {
-            // Prefer engine targets; fall back to local state if engine isn't running.
-            match rdp.list_targets() {
-                Ok(targets) => {
-                    if targets.is_empty() {
-                        println!("no tabs");
-                    } else {
-                        for t in &targets {
-                            println!("{}  {:<12} {}", t.id, t.r#type, t.url);
-                            if !t.title.is_empty() {
-                                println!("     {}", t.title);
-                            }
-                        }
-                    }
-                    return Ok(());
-                }
-                Err(e) => {
-                    eprintln!("crust: engine not reachable ({e}), showing local state");
-                }
-            }
             if state.tabs.is_empty() {
-                println!("no tabs");
+                println!("no recorded tabs");
                 return Ok(());
             }
             for t in &state.tabs {
@@ -212,68 +168,27 @@ fn tab_cmd(args: &[String]) -> Result<(), String> {
             let mut workspaces: Workspaces = load_workspaces();
             workspaces.ensure(ws);
             save_workspaces(&workspaces)?;
-
-            // Open in the engine first.
-            match rdp.new_target(url) {
-                Ok(t) => {
-                    let id = state.open_tab(url, ws);
-                    state.set_engine_id(id, &t.id);
-                    state.save(&state_path()).map_err(|e| e.to_string())?;
-                    println!("opened tab {id} ({}) in workspace '{ws}'", t.url);
-                    return Ok(());
-                }
-                Err(e) => {
-                    eprintln!("crust: engine not reachable ({e}), recording locally only");
-                }
-            }
             let id = state.open_tab(url, ws);
             state.save(&state_path()).map_err(|e| e.to_string())?;
-            println!("opened tab {id} in workspace '{ws}' (engine not running)");
+            println!("recorded tab {id} in workspace '{ws}' (open it in the browser with: crust open {url})");
             Ok(())
         }
-        // `tab list` prints engine target ids for engine tabs, so accept both:
-        // a numeric local id, or the engine's own id string.
         ["close", raw] => {
-            if let Ok(id) = raw.parse::<u64>() {
-                let engine_id = state.tab(id).and_then(|t| t.engine_id.clone());
-                if let Some(engine_id) = engine_id {
-                    if let Err(e) = rdp.close_target(&engine_id) {
-                        eprintln!("crust: could not close engine tab {engine_id}: {e}");
-                    }
-                }
-                if !state.close_tab(id) {
-                    return Err(format!("no tab {id}"));
-                }
-                state.save(&state_path()).map_err(|e| e.to_string())?;
-                println!("closed tab {id}");
-                return Ok(());
+            let id: u64 = raw.parse().map_err(|_| format!("'{raw}' is not a tab id"))?;
+            if !state.close_tab(id) {
+                return Err(format!("no tab {id}"));
             }
-            rdp.close_target(raw)
-                .map_err(|e| format!("could not close engine tab {raw}: {e}"))?;
-            state.close_by_engine_id(raw);
             state.save(&state_path()).map_err(|e| e.to_string())?;
-            println!("closed tab {raw}");
+            println!("removed recorded tab {id}");
             Ok(())
         }
-        ["switch" | "activate", raw] => {
-            if let Ok(id) = raw.parse::<u64>() {
-                if !state.switch_tab(id) {
-                    return Err(format!("no tab {id}"));
-                }
-                if let Some(engine_id) = state.tab(id).and_then(|t| t.engine_id.clone()) {
-                    if let Err(e) = rdp.activate_target(&engine_id) {
-                        eprintln!("crust: could not switch engine tab {engine_id}: {e}");
-                    }
-                }
-                state.save(&state_path()).map_err(|e| e.to_string())?;
-                println!("active tab {id}");
-                return Ok(());
+        ["switch", raw] => {
+            let id: u64 = raw.parse().map_err(|_| format!("'{raw}' is not a tab id"))?;
+            if !state.switch_tab(id) {
+                return Err(format!("no tab {id}"));
             }
-            rdp.activate_target(raw)
-                .map_err(|e| format!("could not switch engine tab {raw}: {e}"))?;
-            state.switch_by_engine_id(raw);
             state.save(&state_path()).map_err(|e| e.to_string())?;
-            println!("active tab {raw}");
+            println!("active recorded tab {id}");
             Ok(())
         }
         _ => Err(format!("bad tab arguments\n{USAGE}")),
@@ -320,9 +235,10 @@ fn session_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Dev server: serves the shell HTML and bridges it to the Gecko remote agent.
 fn serve_cmd(args: &[String]) -> Result<(), String> {
     let mut shell: Option<PathBuf> = None;
-    let mut port: u16 = 9223; // 9222 stays reserved for the engine RDP port
+    let mut port: u16 = 9223;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -340,13 +256,14 @@ fn serve_cmd(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let shell_path = match shell {
-        Some(p) => p,
-        None => resolve_shell_path()?,
+    let shell_html = match shell {
+        Some(path) => std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read shell {}: {e}", path.display()))?,
+        None => EMBEDDED_SHELL.to_string(),
     };
     let settings = Settings::load(&settings_path());
     server::serve(server::Config {
-        shell_path,
+        shell_html,
         settings_path: settings_path(),
         state_path: state_path(),
         port,
@@ -356,58 +273,277 @@ fn serve_cmd(args: &[String]) -> Result<(), String> {
 }
 
 fn gui_cmd(args: &[String]) -> Result<(), String> {
-    let mut port: u16 = 9223;
+    let mut initial: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--port" => {
+            "--url" => {
                 i += 1;
-                let p = args.get(i).ok_or("missing number after --port")?;
-                port = p.parse().map_err(|_| format!("'{p}' is not a port number"))?;
+                let text = args.get(i).ok_or("missing url after --url")?;
+                initial = Some(text.clone());
             }
-            other => return Err(format!("unknown gui argument '{other}'")),
+            other => return Err(format!("unknown gui argument '{other}'\n{USAGE}")),
         }
         i += 1;
     }
-    let shell_path = resolve_shell_path()?;
-    let settings = Settings::load(&settings_path());
-    let handle = server::start(server::Config {
-        shell_path,
-        settings_path: settings_path(),
-        state_path: state_path(),
-        port,
-        rdp_port: settings.remote_debugging_port,
-        open_browser: false,
-    })?;
-    launch_gui_window(&handle.url)?;
-    handle.stop();
+    let s = Settings::load(&settings_path());
+    let start = match initial {
+        Some(text) => resolve_input(&text, &s).ok_or("missing url after --url")?,
+        None => {
+            if s.home_url.trim().is_empty() { "about:blank".to_string() } else { s.home_url.clone() }
+        }
+    };
+    launch_gui(Some(start))
+}
+
+fn resolve_gecko_binary(settings: &Settings) -> Result<PathBuf, String> {
+    let configured = &settings.engine_path;
+    if !configured.as_os_str().is_empty() {
+        if configured
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("zen.exe"))
+        {
+            return Err(
+                "engine_path points to Zen. crust uses plain Gecko (Mozilla Firefox); set engine_path to firefox.exe."
+                    .to_string(),
+            );
+        }
+        if configured.is_file() {
+            return Ok(configured.clone());
+        }
+        return Err(format!(
+            "engine_path '{}' was not found. Set a valid Gecko binary with: crust settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"",
+            configured.display()
+        ));
+    }
+    // Prefer crust's own source-built Gecko runtime over any installed Firefox.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("CRUST_GECKO_BIN") {
+        candidates.push(PathBuf::from(path));
+    }
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(&dir).join("crust").join("engine").join("firefox.exe"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("engine").join("firefox.exe"));
+        }
+    }
+    candidates.push(PathBuf::from(r"C:\crust-gecko\obj-crust\dist\bin\firefox.exe"));
+    // Installed plain Firefox is only a fallback when no crust-built runtime exists.
+    if let Some(dir) = std::env::var_os("ProgramFiles") {
+        candidates.push(PathBuf::from(dir).join("Mozilla Firefox").join("firefox.exe"));
+    }
+    if let Some(dir) = std::env::var_os("ProgramFiles(x86)") {
+        candidates.push(PathBuf::from(dir).join("Mozilla Firefox").join("firefox.exe"));
+    }
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(&dir).join("Mozilla Firefox").join("firefox.exe"));
+        candidates.push(PathBuf::from(&dir).join("Programs").join("Mozilla Firefox").join("firefox.exe"));
+        candidates.push(PathBuf::from(&dir).join("Programs").join("Mozilla Firefox").join("core").join("firefox.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        "Gecko engine was not found. Build crust's engine or set engine_path with: crust settings set engine_path \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"".to_string()
+    })
+}
+
+fn prepare_host_profile(dir: &Path) -> Result<(), String> {
+    let chrome = dir.join("chrome");
+    std::fs::create_dir_all(&chrome)
+        .map_err(|e| format!("cannot create shell profile {}: {e}", chrome.display()))?;
+    engine::clear_session_restore(dir)
+        .map_err(|e| format!("cannot clear shell profile session: {e}"))?;
+    let policy = format!("{}{HOST_USER_JS}", privacy::ZERO_TELEMETRY_USER_JS);
+    std::fs::write(dir.join("user.js"), &policy)
+        .map_err(|e| format!("cannot write shell profile user.js: {e}"))?;
+    // A fresh Gecko profile ignores the stylesheet pref from user.js on first start.
+    std::fs::write(dir.join("prefs.js"), &policy)
+        .map_err(|e| format!("cannot write shell profile prefs.js: {e}"))?;
+    std::fs::write(chrome.join("userChrome.css"), HOST_USER_CHROME)
+        .map_err(|e| format!("cannot write shell profile userChrome.css: {e}"))?;
     Ok(())
 }
 
-fn launch_gui_window(url: &str) -> Result<(), String> {
-    use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoop};
-    use tao::window::WindowBuilder;
-    use wry::WebViewBuilder;
+fn free_port() -> Result<u16, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|e| format!("cannot reserve local port: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    drop(listener);
+    Ok(port)
+}
 
-    let event_loop = EventLoop::new();
-    let window = WindowBuilder::new()
-        .with_title("crust")
-        .with_inner_size(tao::dpi::LogicalSize::new(1180.0, 760.0))
-        .build(&event_loop)
-        .map_err(|e| format!("cannot create window: {e}"))?;
+fn port_in_use(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(200),
+    )
+    .is_ok()
+}
 
-    let _webview = WebViewBuilder::new(&window)
-        .with_url(url)
-        .build()
-        .map_err(|e| format!("cannot create webview: {e}"))?;
+fn wait_for_port(port: u16, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if port_in_use(port) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
 
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-            *control_flow = ControlFlow::Exit;
+fn connect_bidi(port: u16, timeout: Duration) -> Result<BiDiClient, String> {
+    let deadline = Instant::now() + timeout;
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        match BiDiClient::connect(port) {
+            Ok(client) => return Ok(client),
+            Err(e) => {
+                last = e;
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+    Err(format!("Gecko remote agent did not start on port {port}: {last}"))
+}
+
+fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
+    let settings = Settings::load(&settings_path());
+    let binary = resolve_gecko_binary(&settings)?;
+    let start_url = initial_url.unwrap_or_else(|| {
+        if settings.home_url.trim().is_empty() {
+            "about:blank".to_string()
+        } else {
+            settings.home_url.clone()
         }
     });
+    let engine_port = settings.remote_debugging_port;
+    if port_in_use(engine_port) {
+        return Err(format!(
+            "remote_debugging_port {engine_port} is already in use. Close the other Gecko engine or change remote_debugging_port."
+        ));
+    }
+
+    let server = server::start(server::Config {
+        shell_html: EMBEDDED_SHELL.to_string(),
+        settings_path: settings_path(),
+        state_path: state_path(),
+        port: 0,
+        rdp_port: engine_port,
+        open_browser: false,
+    })?;
+
+    let engine = GeckoEngine {
+        binary: binary.clone(),
+        remote_debugging_port: engine_port,
+    };
+    let engine_pid = match engine.launch("about:blank", &settings.profile_dir) {
+        Ok(pid) => pid,
+        Err(e) => {
+            server.stop();
+            return Err(format!("cannot launch Gecko engine: {e}"));
+        }
+    };
+    if !wait_for_port(engine_port, Duration::from_secs(20)) {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &engine_pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        server.stop();
+        return Err(format!(
+            "Gecko engine did not open remote-debugging port {engine_port}. Check profile_dir and engine_path."
+        ));
+    }
+    if let Err(e) = server.open_initial_tab(&start_url) {
+        server.stop();
+        server.close_engine();
+        return Err(format!("cannot open {start_url} in Gecko engine: {e}"));
+    }
+
+    let host_profile = data_dir().join("gecko-shell-profile");
+    if let Err(e) = prepare_host_profile(&host_profile) {
+        server.stop();
+        server.close_engine();
+        return Err(e);
+    }
+    let host_port = match free_port() {
+        Ok(p) => p,
+        Err(e) => {
+            server.stop();
+            server.close_engine();
+            return Err(e);
+        }
+    };
+    let host_profile_arg = host_profile.to_string_lossy().to_string();
+    let host_port_arg = host_port.to_string();
+    let host = Command::new(&binary)
+        .args([
+            "-profile",
+            &host_profile_arg,
+            "--no-first-run",
+            "--remote-debugging-port",
+            &host_port_arg,
+            "about:blank",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Err(e) = host {
+        server.stop();
+        server.close_engine();
+        return Err(format!("cannot launch Gecko shell window: {e}"));
+    }
+
+    let mut host_client = match connect_bidi(host_port, Duration::from_secs(20)) {
+        Ok(client) => client,
+        Err(e) => {
+            server.stop();
+            server.close_engine();
+            return Err(format!("Gecko shell window did not start: {e}"));
+        }
+    };
+    let shell_context = match host_client.get_tree() {
+        Ok(targets) if !targets.is_empty() => targets[0].id.clone(),
+        Ok(_) => {
+            server.stop();
+            server.close_engine();
+            return Err("Gecko shell window has no page context".to_string());
+        }
+        Err(e) => {
+            server.stop();
+            server.close_engine();
+            return Err(format!("cannot inspect Gecko shell window: {e}"));
+        }
+    };
+    if let Err(e) = host_client.navigate(&shell_context, &server.url) {
+        server.stop();
+        server.close_engine();
+        return Err(format!("cannot load crust shell in Gecko window: {e}"));
+    }
+    // Firefox can open extra startup tabs after our first tree read. Keep only
+    // the window hosting the crust shell.
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(250));
+        if let Ok(targets) = host_client.get_tree() {
+            for extra in targets.iter().filter(|t| t.id != shell_context) {
+                let _ = host_client.close_tab(&extra.id);
+            }
+        }
+    }
+
+    // Keep the host BiDi session alive and exit crust when the window closes.
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if let Err(e) = host_client.get_tree() {
+            eprintln!("crust: shell window closed ({e})");
+            break;
+        }
+    }
+    server.stop();
+    server.close_engine();
+    Ok(())
 }
 
 fn load_workspaces() -> Workspaces {

@@ -164,6 +164,17 @@ pub fn search_url(encoded_query: &str, template: &str) -> String {
     template.replace("{}", encoded_query)
 }
 
+/// Resolve CLI/urlbar text to a URL or a search URL; empty input is None.
+pub fn resolve_input(raw: &str, settings: &crate::settings::Settings) -> Option<String> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    Some(match classify(raw) {
+        UrlbarTarget::Url(url) => url,
+        UrlbarTarget::Search(query) => search_url(&query, &settings.search_template),
+    })
+}
+
 fn encode_query(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {

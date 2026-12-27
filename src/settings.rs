@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Absolute path to the Gecko engine binary (zen.exe, firefox.exe, ...).
+    /// Plain Gecko binary (Mozilla Firefox) used for the shell window and headless engine. Empty auto-detects Firefox.
     pub engine_path: PathBuf,
-    /// Profile directory handed to the engine via `-profile`.
+    /// Profile directory handed to the headless Gecko engine.
     pub profile_dir: PathBuf,
-    /// Port for the engine Remote Debugging Protocol listener.
+    /// Port for the Gecko remote agent used by the headless engine and `crust serve`.
     pub remote_debugging_port: u16,
     /// `{}` is replaced with the encoded query.
     pub search_template: String,
@@ -32,10 +32,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            engine_path: PathBuf::from(r"C:\Program Files\Zen Browser\zen.exe"),
+            engine_path: PathBuf::new(),
             profile_dir: dirs_profile(),
             remote_debugging_port: 9222,
-            search_template: "https://duckduckgo.com/?q={}".to_string(),
+            search_template: "https://search.brave.com/search?q={}".to_string(),
             home_url: "https://example.com".to_string(),
             theme_mode: "dark".to_string(),
             theme_accent: "#e6a35a".to_string(),
@@ -56,7 +56,7 @@ fn dirs_profile() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("crust")
-        .join("profile")
+        .join("gecko-profile")
 }
 
 impl Settings {
@@ -198,7 +198,7 @@ mod tests {
     fn new_settings_roundtrip() {
         let mut s = Settings::default();
         s.set("theme_mode", "light").unwrap();
-        s.set("home_url", "https://duckduckgo.com").unwrap();
+        s.set("home_url", "https://search.brave.com").unwrap();
         s.set("compact_mode", "true").unwrap();
         s.set("font_size", "18").unwrap();
         assert_eq!(s.get("theme_mode").as_deref(), Some("light"));
