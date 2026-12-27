@@ -147,6 +147,13 @@ button { -webkit-tap-highlight-color: transparent; }
 
 #app { height: 100dvh; display: flex; overflow: hidden; position: relative; }
 
+/* Simple mode: just the web page, no chrome bars. Toggled with Ctrl+Shift+B. */
+#app.simple #toolbar,
+#app.simple #sidebar,
+#app.simple #status,
+#app.simple #toast,
+#app.simple #theme-wash { display: none !important; }
+
 /* ---- Icons and small parts ---- */
 .icon {
   width: var(--shell-icon-size);
@@ -2576,7 +2583,9 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     start() {
       if (this.viewTimer) return;
       this.refreshViews();
-      this.viewTimer = setInterval(() => this.refreshViews(), 350);
+      // Throttled so the shell does not hammer the engine BiDi port on every
+      // frame; bumped from 350ms to keep the page from feeling "leggy".
+      this.viewTimer = setInterval(() => this.refreshViews(), 600);
       this.tabTimer = setInterval(() => this.syncTabs(), 2000);
     },
 
@@ -3185,6 +3194,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
       { combo: 'ctrl+,', cmd: 'open-settings', reserved: true },
       { combo: 'ctrl+n', cmd: 'new-window', reserved: true, takes: 'key_newNavigator' },
       { combo: 'ctrl+f', cmd: 'find', takes: 'key_find' }, // deliberately claims a page combo
+      { combo: 'ctrl+shift+b', cmd: 'toggle-simple', reserved: true }, // bare view: just the web
     ],
 
     conflicts() {
@@ -3300,6 +3310,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     else if (cmd === 'forward') engineNav('forward');
     else if (cmd === 'reload') engineNav('reload');
     else if (cmd === 'find') toast('Find in page is not available in the shell');
+    else if (cmd === 'toggle-simple') toggleSimple();
   }
 
   document.addEventListener('keydown', (e) => {
@@ -3335,6 +3346,13 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action }),
     }).then(r => r.json()).catch(() => null);
+  }
+  function toggleSimple() {
+    const app = $('#app');
+    const on = !app.classList.contains('simple');
+    app.classList.toggle('simple', on);
+    localStorage.setItem('cross.simple', String(on));
+    toast(on ? 'Simple mode — just the web' : 'Chrome restored');
   }
   $('#btn-win-min').addEventListener('click', () => windowAction('minimize'));
   $('#btn-win-close').addEventListener('click', () => windowAction('close'));
@@ -3406,6 +3424,8 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
 
   // ---- Init ----
   function init() {
+    // Restore simple mode (just the web, no chrome bars) from localStorage.
+    if (localStorage.getItem('cross.simple') === 'true') $('#app').classList.add('simple');
     // In served mode the running Gecko engine owns the tab list. Ignore any
     // localStorage session and mark the static seed tabs so syncTabs can drop
     // them after adopting real engine tabs.
