@@ -1,4 +1,4 @@
-//! Engine backends. crust itself is the shell: rendering, networking and sandboxing
+//! Engine backends. cjoxdu itself is the shell: rendering, networking and sandboxing
 //! stay inside the engine process.
 
 use crate::privacy::ZERO_TELEMETRY_USER_JS;
@@ -109,7 +109,9 @@ impl BiDiClient {
                         .map_err(|e| BiDiError::Transport(format!("engine pong failed: {e}")))?;
                 }
                 Message::Close(_) => {
-                    return Err(BiDiError::Transport("engine closed the connection".to_string()))
+                    return Err(BiDiError::Transport(
+                        "engine closed the connection".to_string(),
+                    ))
                 }
                 _ => {}
             }
@@ -195,7 +197,12 @@ impl BiDiClient {
         Ok(())
     }
 
-    pub fn set_viewport(&mut self, context: &str, width: u32, height: u32) -> Result<(), BiDiError> {
+    pub fn set_viewport(
+        &mut self,
+        context: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<(), BiDiError> {
         self.call(
             "browsingContext.setViewport",
             json!({
@@ -234,8 +241,16 @@ impl BiDiClient {
             .unwrap_or("");
         let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
         Ok((
-            value.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-            value.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+            value
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            value
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         ))
     }
 
@@ -281,7 +296,11 @@ pub fn parse_tree(result: &Value) -> Vec<RdpTarget> {
             Some(RdpTarget {
                 id,
                 title: String::new(),
-                url: c.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                url: c
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 r#type: "page".to_string(),
                 opener,
             })
@@ -366,7 +385,7 @@ impl EngineLink {
         self.with_client(|c| c.perform_actions(context, actions))
     }
 
-    /// Ask the engine to exit through BiDi; used when the crust shell window closes.
+    /// Ask the engine to exit through BiDi; used when the cjoxdu shell window closes.
     pub fn close_browser(&self) -> Result<(), String> {
         self.with_client(|c| c.close_browser())
     }
@@ -450,7 +469,7 @@ impl Engine for GeckoEngine {
     fn launch(&self, url: &str, profile_dir: &std::path::Path) -> std::io::Result<u32> {
         std::fs::create_dir_all(profile_dir)?;
         // Firefox may restore a crashed session even with startup.page = 0, so
-        // disable crash restore here and let crust supply the initial tab.
+        // disable crash restore here and let cjoxdu supply the initial tab.
         std::fs::write(
             profile_dir.join("user.js"),
             format!("{ZERO_TELEMETRY_USER_JS}{ENGINE_USER_JS}"),
@@ -460,7 +479,10 @@ impl Engine for GeckoEngine {
             .arg("--headless")
             .arg("--no-first-run")
             .args(["-profile", &profile_dir.display().to_string()])
-            .args(["--remote-debugging-port", &self.remote_debugging_port.to_string()])
+            .args([
+                "--remote-debugging-port",
+                &self.remote_debugging_port.to_string(),
+            ])
             .arg(url)
             .stdin(Stdio::null())
             .spawn()?;
@@ -570,14 +592,17 @@ mod tests {
                     "script.evaluate" => {
                         let expr = req["params"]["expression"].as_str().unwrap_or("");
                         let value = if expr.contains("JSON.stringify") {
-                            "{\"title\":\"Example title\",\"url\":\"https://example.com\"}".to_string()
+                            "{\"title\":\"Example title\",\"url\":\"https://example.com\"}"
+                                .to_string()
                         } else {
                             "Example title".to_string()
                         };
                         json!({ "type": "success", "result": { "type": "string", "value": value } })
                     }
                     "browsingContext.create" => json!({ "context": "ctx-2" }),
-                    "browsingContext.navigate" => json!({ "navigation": "nav-1", "url": req["params"]["url"] }),
+                    "browsingContext.navigate" => {
+                        json!({ "navigation": "nav-1", "url": req["params"]["url"] })
+                    }
                     "browsingContext.captureScreenshot" => json!({ "data": "iVBORw0KGgo=" }),
                     "browsingContext.setViewport" => json!({}),
                     "input.performActions" => json!({}),
@@ -603,8 +628,11 @@ mod tests {
         assert_eq!(data, "iVBORw0KGgo=");
         assert_eq!(title, "Example title");
         assert_eq!(url, "https://example.com");
-        link.perform_actions("ctx-2", &json!([{ "type": "key", "id": "k", "actions": [] }]))
-            .unwrap();
+        link.perform_actions(
+            "ctx-2",
+            &json!([{ "type": "key", "id": "k", "actions": [] }]),
+        )
+        .unwrap();
         drop(link);
         server.join().unwrap();
         assert!(stop.load(Ordering::Relaxed));
