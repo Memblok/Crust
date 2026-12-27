@@ -550,6 +550,19 @@ button { -webkit-tap-highlight-color: transparent; }
 .btn-toolbar:active { transform: scale(0.97); }
 .btn-toolbar[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent-line); color: var(--color-accent); }
 
+.window-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--color-border-hairline);
+  flex-shrink: 0;
+}
+.window-btn { width: 30px; height: 30px; border-radius: var(--z-radius-sm); }
+.window-btn.window-close:hover { background: #c42b1c; border-color: #c42b1c; color: #ffffff; }
+.window-btn.window-close:active { background: #a02316; }
+
 #page { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; background: var(--color-surface); }
 
 /* Start page: left copy, right live session board with a strata drawing */
@@ -1285,6 +1298,14 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
         <span>Split</span>
       </button>
+      <div class="window-controls" role="group" aria-label="Window controls">
+        <button class="icon-btn window-btn" id="btn-win-min" type="button" aria-label="Minimize window" title="Minimize">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+        </button>
+        <button class="icon-btn window-btn window-close" id="btn-win-close" type="button" aria-label="Close window" title="Close">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
     </header>
 
     <main id="page">
@@ -3308,6 +3329,15 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
   $('#btn-new-tab').addEventListener('click', () => Tabs.new());
   $('#btn-settings').addEventListener('click', openSettings);
   $('#btn-split').addEventListener('click', () => SplitTree.toggle());
+  function windowAction(action) {
+    return fetch('/api/window', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    }).then(r => r.json()).catch(() => null);
+  }
+  $('#btn-win-min').addEventListener('click', () => windowAction('minimize'));
+  $('#btn-win-close').addEventListener('click', () => windowAction('close'));
   $('#btn-back').addEventListener('click', () => engineNav('back'));
   $('#btn-forward').addEventListener('click', () => engineNav('forward'));
   $('#btn-reload').addEventListener('click', () => engineNav('reload'));

@@ -1,6 +1,7 @@
 use crate::engine::{Engine, EngineLink, GeckoEngine};
 use crate::features::{classify, search_url, BrowserState, UrlbarTarget};
 use crate::settings::Settings;
+use crate::window::HostWindow;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -20,9 +21,14 @@ pub struct ServerHandle {
     pub url: String,
     stop: Arc<AtomicBool>,
     engine: Arc<EngineLink>,
+    window: Arc<HostWindow>,
 }
 
 impl ServerHandle {
+    pub fn set_host_pid(&self, pid: u32) {
+        self.window.set_pid(pid);
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -72,6 +78,8 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
     let shell = Arc::new(cfg.shell_html.clone());
     let engine = Arc::new(EngineLink::new(cfg.rdp_port));
     let engine_handle = Arc::clone(&engine);
+    let window = Arc::new(HostWindow::new());
+    let window2 = Arc::clone(&window);
     let cfg = Arc::new(Config { port, ..cfg });
     let cfg = Arc::new(cfg);
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -82,12 +90,13 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
                     let shell = Arc::clone(&shell);
                     let cfg = Arc::clone(&cfg);
                     let engine = Arc::clone(&engine);
+                    let window = Arc::clone(&window2);
                     std::thread::spawn(move || {
                         if let Err(e) = stream.set_nonblocking(false) {
                             eprintln!("cross: request error: {e}");
                             return;
                         }
-                        if let Err(e) = respond(stream, &shell, &cfg, &engine) {
+                        if let Err(e) = respond(stream, &shell, &cfg, &engine, &window) {
                             eprintln!("cross: request error: {e}");
                         }
                     });
@@ -106,6 +115,7 @@ pub fn start(cfg: Config) -> Result<ServerHandle, String> {
         url,
         stop,
         engine: engine_handle,
+        window,
     })
 }
 
@@ -141,11 +151,20 @@ fn respond(
     shell: &str,
     cfg: &Config,
     engine: &EngineLink,
+    window: &HostWindow,
 ) -> Result<(), String> {
     let req = read_request(&mut stream)?;
     let (status, ctype, payload) = match guard_request(&req, cfg.port) {
         Some(rejected) => rejected,
-        None => route(&req.method, &req.path, &req.body, cfg, shell, engine),
+        None => route(
+            &req.method,
+            &req.path,
+            &req.body,
+            cfg,
+            shell,
+            engine,
+            window,
+        ),
     };
     let reason = match status {
         200 => "OK",
@@ -290,6 +309,7 @@ fn route(
     cfg: &Config,
     shell: &str,
     engine: &EngineLink,
+    window: &HostWindow,
 ) -> (u16, &'static str, String) {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     match (method, path) {
@@ -310,6 +330,7 @@ fn route(
         ("POST", "/api/navigate") => (200, "application/json", navigate_json(body, engine)),
         ("POST", "/api/input") => (200, "application/json", input_json(body, engine)),
         ("POST", "/api/close") => (200, "application/json", close_json(body, engine)),
+        ("POST", "/api/window") => (200, "application/json", window_json(body, window)),
         _ => (404, "text/plain; charset=utf-8", "not found".to_string()),
     }
 }
@@ -354,10 +375,8 @@ fn update_settings(body: &[u8], cfg: &Config) -> (u16, &'static str, String) {
 }
 
 fn status_json(engine: &EngineLink) -> String {
-    match engine.list_targets() {
-        Ok(targets) => {
-            serde_json::json!({"engine": "connected", "tabs": targets.len()}).to_string()
-        }
+    match engine.context_count() {
+        Ok(tabs) => serde_json::json!({"engine": "connected", "tabs": tabs}).to_string(),
         Err(_) => serde_json::json!({"engine": "offline", "tabs": 0}).to_string(),
     }
 }
@@ -497,6 +516,23 @@ fn close_json(body: &[u8], engine: &EngineLink) -> String {
         return serde_json::json!({"ok": false, "error": "missing context"}).to_string();
     };
     match engine.close_tab(context) {
+        Ok(()) => serde_json::json!({"ok": true}).to_string(),
+        Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+    }
+}
+
+fn window_json(body: &[u8], window: &HostWindow) -> String {
+    let value = match parse_json(body) {
+        Ok(v) => v,
+        Err((_, _, msg)) => return msg,
+    };
+    let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let result = match action {
+        "minimize" => window.minimize(),
+        "close" => window.close(),
+        other => Err(format!("unknown window action '{other}'")),
+    };
+    match result {
         Ok(()) => serde_json::json!({"ok": true}).to_string(),
         Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
     }

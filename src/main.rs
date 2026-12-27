@@ -6,6 +6,7 @@ mod features;
 mod privacy;
 mod server;
 mod settings;
+mod window;
 
 use engine::{BiDiClient, Engine, GeckoEngine};
 use features::{resolve_input, BrowserState, Workspaces};
@@ -534,11 +535,15 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    if let Err(e) = host {
-        server.stop();
-        server.close_engine();
-        return Err(format!("cannot launch Gecko shell window: {e}"));
-    }
+    let host = match host {
+        Ok(child) => child,
+        Err(e) => {
+            server.stop();
+            server.close_engine();
+            return Err(format!("cannot launch Gecko shell window: {e}"));
+        }
+    };
+    server.set_host_pid(host.id());
 
     let mut host_client = match connect_bidi(host_port, Duration::from_secs(20)) {
         Ok(client) => client,

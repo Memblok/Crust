@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{connect, Message, WebSocket};
 
@@ -314,6 +314,9 @@ pub struct EngineLink {
     port: u16,
     client: Mutex<Option<BiDiClient>>,
     viewports: Mutex<HashMap<String, (u32, u32)>>,
+    /// Last known (time, title, url) per context. Keeps screenshot polls to a
+    /// single BiDi round trip instead of adding a script.evaluate every frame.
+    info: Mutex<HashMap<String, (Instant, String, String)>>,
 }
 
 impl EngineLink {
@@ -322,6 +325,7 @@ impl EngineLink {
             port,
             client: Mutex::new(None),
             viewports: Mutex::new(HashMap::new()),
+            info: Mutex::new(HashMap::new()),
         }
     }
 
@@ -353,6 +357,16 @@ impl EngineLink {
         }
     }
 
+    /// Cheap connection/count probe for `/api/status`: no per-tab title lookup.
+    pub fn context_count(&self) -> Result<usize, String> {
+        match self.with_client(|c| c.get_tree()) {
+            Ok(targets) => Ok(targets.len()),
+            Err(_) => self
+                .with_client(|c| c.get_tree())
+                .map(|targets| targets.len()),
+        }
+    }
+
     pub fn create_tab(&self, url: Option<&str>) -> Result<String, String> {
         self.with_client(|c| c.create_tab(url))
     }
@@ -373,6 +387,9 @@ impl EngineLink {
         let result = self.with_client(|c| c.close_tab(context));
         if let Ok(mut viewports) = self.viewports.lock() {
             viewports.remove(context);
+        }
+        if let Ok(mut info) = self.info.lock() {
+            info.remove(context);
         }
         result
     }
@@ -409,7 +426,24 @@ impl EngineLink {
                 c.set_viewport(context, width, height)?;
             }
             let data = c.capture_screenshot(context)?;
-            let (title, url) = c.page_info(context).unwrap_or_default();
+            // Page title/URL changes slowly; refresh at most every 2s rather
+            // than adding a script.evaluate to every screenshot poll.
+            let cached = self.info.lock().ok().and_then(|m| m.get(context).cloned());
+            let (title, url) = match cached {
+                Some((at, title, url)) if at.elapsed() < Duration::from_secs(2) => (title, url),
+                previous => match c.page_info(context) {
+                    Ok((title, url)) => (title, url),
+                    Err(_) => previous
+                        .map(|(_, title, url)| (title, url))
+                        .unwrap_or_default(),
+                },
+            };
+            if let Ok(mut info) = self.info.lock() {
+                info.insert(
+                    context.to_string(),
+                    (Instant::now(), title.clone(), url.clone()),
+                );
+            }
             Ok((data, title, url))
         })?;
         if needs_resize {
