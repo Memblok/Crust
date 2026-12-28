@@ -8,7 +8,10 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// Serializes read-modify-write cycles on the shared library JSON files.
+static LIBRARY_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct Config {
     pub shell_html: String,
@@ -206,7 +209,7 @@ fn guard_request(req: &Request, port: u16) -> Option<(u16, &'static str, String)
             err_json("request is not from the local shell"),
         ));
     }
-    if req.method == "POST" && !is_json(&req.content_type) {
+    if matches!(req.method.as_str(), "POST" | "DELETE") && !is_json(&req.content_type) {
         return Some((
             415,
             "application/json",
@@ -551,6 +554,7 @@ fn close_json(body: &[u8], cfg: &Config, engine: &EngineLink) -> String {
     };
     match engine.close_tab(context) {
         Ok(()) => {
+            let _guard = LIBRARY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let path = library_path(cfg, "tab-flags.json");
             let mut flags = TabFlags::load(&path);
             if flags.is_pinned(context) || flags.is_muted(context) {
@@ -601,6 +605,7 @@ fn record_history(cfg: &Config, url: &str) {
     if url.is_empty() {
         return;
     }
+    let _guard = LIBRARY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = library_path(cfg, "history.json");
     let mut history = History::load(&path);
     history.add(url, "");
@@ -660,6 +665,7 @@ fn history_json(query: &str, cfg: &Config) -> (u16, &'static str, String) {
 }
 
 fn history_delete_json(query: &str, cfg: &Config) -> (u16, &'static str, String) {
+    let _guard = LIBRARY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = library_path(cfg, "history.json");
     let mut history = History::load(&path);
     if let Some(raw) = query_param(query, "id") {
@@ -689,6 +695,7 @@ fn bookmarks_json(cfg: &Config) -> (u16, &'static str, String) {
 }
 
 fn bookmarks_post(body: &[u8], cfg: &Config) -> (u16, &'static str, String) {
+    let _guard = LIBRARY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let value = match parse_json(body) {
         Ok(v) => v,
         Err(rejected) => return rejected,
@@ -751,6 +758,7 @@ fn downloads_json(cfg: &Config) -> (u16, &'static str, String) {
 }
 
 fn downloads_post(body: &[u8], cfg: &Config) -> (u16, &'static str, String) {
+    let _guard = LIBRARY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let value = match parse_json(body) {
         Ok(v) => v,
         Err(rejected) => return rejected,
@@ -897,6 +905,7 @@ fn duplicate_json(body: &[u8], engine: &EngineLink) -> (u16, &'static str, Strin
 }
 
 fn tab_flag_json(body: &[u8], cfg: &Config, kind: &str) -> (u16, &'static str, String) {
+    let _guard = LIBRARY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let value = match parse_json(body) {
         Ok(v) => v,
         Err(rejected) => return rejected,
@@ -1261,6 +1270,47 @@ mod tests {
         assert_eq!(call(&cfg, "POST", "/api/find", "{}")["ok"], false);
         assert_eq!(call(&cfg, "POST", "/api/stop", "{}")["ok"], false);
         assert_eq!(call(&cfg, "POST", "/api/duplicate", "{}")["ok"], false);
+        let _ = std::fs::remove_dir_all(cfg.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn guard_requires_json_on_delete_and_rejects_foreign_origin() {
+        let req = Request {
+            method: "DELETE".to_string(),
+            path: "/api/history".to_string(),
+            host: "127.0.0.1:9223".to_string(),
+            origin: "http://127.0.0.1:9223".to_string(),
+            content_type: "text/plain".to_string(),
+            body: Vec::new(),
+        };
+        let (status, _, msg) = guard_request(&req, 9223).unwrap();
+        assert_eq!(status, 415);
+        assert!(msg.contains("Content-Type"));
+        let mut json_delete = req;
+        json_delete.content_type = "application/json".to_string();
+        assert!(guard_request(&json_delete, 9223).is_none());
+        json_delete.origin = "http://evil.example".to_string();
+        assert_eq!(guard_request(&json_delete, 9223).unwrap().0, 403);
+    }
+
+    #[test]
+    fn concurrent_bookmark_adds_do_not_overwrite_each_other() {
+        let cfg = Arc::new(temp_cfg("concurrent"));
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let cfg = Arc::clone(&cfg);
+                std::thread::spawn(move || {
+                    let body = format!(r#"{{"action":"add","url":"https://example.com/{i}"}}"#);
+                    let res = call(&cfg, "POST", "/api/bookmarks", &body);
+                    assert_eq!(res["ok"], true);
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let list = call(&cfg, "GET", "/api/bookmarks", "");
+        assert_eq!(list["count"], 8);
         let _ = std::fs::remove_dir_all(cfg.settings_path.parent().unwrap());
     }
 }
