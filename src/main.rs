@@ -398,12 +398,9 @@ fn prepare_host_profile(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot create shell profile {}: {e}", chrome.display()))?;
     engine::clear_session_restore(dir)
         .map_err(|e| format!("cannot clear shell profile session: {e}"))?;
-    let policy = format!("{}{HOST_USER_JS}", privacy::ZERO_TELEMETRY_USER_JS);
-    std::fs::write(dir.join("user.js"), &policy)
-        .map_err(|e| format!("cannot write shell profile user.js: {e}"))?;
     // A fresh Gecko profile ignores the stylesheet pref from user.js on first start.
-    std::fs::write(dir.join("prefs.js"), &policy)
-        .map_err(|e| format!("cannot write shell profile prefs.js: {e}"))?;
+    privacy::write_profile_files(dir, HOST_USER_JS)
+        .map_err(|e| format!("cannot write shell profile prefs: {e}"))?;
     std::fs::write(chrome.join("userChrome.css"), HOST_USER_CHROME)
         .map_err(|e| format!("cannot write shell profile userChrome.css: {e}"))?;
     Ok(())
@@ -532,6 +529,8 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
             &host_port_arg,
             "about:blank",
         ])
+        .env("MOZ_REMOTE_SETTINGS_DISABLED", "1")
+        .env("MOZ_CRASHREPORTER_DISABLE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -630,11 +629,21 @@ mod tests {
         for text in [&user_js, &prefs_js] {
             assert!(text.contains("toolkit.telemetry.enabled\", false"));
             assert!(text.contains("app.update.enabled\", false"));
+            assert!(text.contains("app.update.disabledForTesting\", true"));
+            assert!(text.contains("app.update.background.enabled\", false"));
+            assert!(text.contains("extensions.systemAddon.update.enabled\", false"));
+            assert!(text.contains("extensions.systemAddon.update.url\", \"\""));
+            assert!(text.contains("extensions.update.enabled\", false"));
             assert!(text.contains("media.gmp-manager.url\", \"\""));
-            assert!(text.contains("toolkit.telemetry.fog.init_on_shutdown\", false"));
+            assert!(text.contains("media.gmp-manager.updateEnabled\", false"));
+            assert!(text.contains("media.gmp-widevinecdm.allow-chromium-update\", false"));
+            assert!(text.contains("telemetry.fog.init_on_shutdown\", false"));
+            assert!(!text.contains("toolkit.telemetry.fog.init_on_shutdown"));
+            assert!(!text.contains("https://"));
             assert!(text.contains("toolkit.legacyUserProfileCustomizations.stylesheets\", true"));
         }
         assert!(dir.join("chrome/userChrome.css").exists());
+        assert!(!dir.join("policies.json").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

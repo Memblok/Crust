@@ -1,7 +1,7 @@
 //! Engine backends. cross itself is the shell: rendering, networking and sandboxing
 //! stay inside the engine process.
 
-use crate::privacy::ZERO_TELEMETRY_USER_JS;
+use crate::privacy::write_profile_files;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -739,13 +739,9 @@ impl Engine for GeckoEngine {
     }
 
     fn launch(&self, url: &str, profile_dir: &std::path::Path) -> std::io::Result<u32> {
-        std::fs::create_dir_all(profile_dir)?;
         // Firefox may restore a crashed session even with startup.page = 0, so
         // disable crash restore here and let cross supply the initial tab.
-        std::fs::write(
-            profile_dir.join("user.js"),
-            format!("{ZERO_TELEMETRY_USER_JS}{ENGINE_USER_JS}"),
-        )?;
+        write_profile_files(profile_dir, ENGINE_USER_JS)?;
         clear_session_restore(profile_dir)?;
         let child = Command::new(&self.binary)
             .arg("--headless")
@@ -756,6 +752,8 @@ impl Engine for GeckoEngine {
                 &self.remote_debugging_port.to_string(),
             ])
             .arg(url)
+            .env("MOZ_REMOTE_SETTINGS_DISABLED", "1")
+            .env("MOZ_CRASHREPORTER_DISABLE", "1")
             .stdin(Stdio::null())
             .spawn()?;
         Ok(child.id())

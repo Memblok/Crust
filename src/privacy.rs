@@ -4,8 +4,18 @@
 //! Locked here means set via `user_pref` on every launch. Cross does not ship
 //! install-dir `policies.json` (would need Program Files writes); prefs are the
 //! enforced layer and are rewritten on every launch.
-//! Pref sources: shipped Zen 1.24.1b `defaults/preferences/firefox.js` (REA)
+//! Pref sources: installed Firefox 162 defaults (`greprefs.js`/`firefox.js`)
 //! plus Brave-style strict tracking/fingerprint blocking.
+
+use std::path::Path;
+
+/// Write the policy plus profile extras to both `user.js` and `prefs.js`.
+pub fn write_profile_files(dir: &Path, extra_user_js: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let policy = format!("{ZERO_TELEMETRY_USER_JS}{extra_user_js}");
+    std::fs::write(dir.join("user.js"), &policy)?;
+    std::fs::write(dir.join("prefs.js"), &policy)
+}
 
 /// Prefs written to `user.js` (and `prefs.js`) of every engine profile on launch.
 pub const ZERO_TELEMETRY_USER_JS: &str = r#"
@@ -19,7 +29,7 @@ user_pref("toolkit.telemetry.firstShutdownPing.enabled", false);
 user_pref("toolkit.telemetry.newProfilePing.enabled", false);
 user_pref("toolkit.telemetry.bhrPing.enabled", false);
 user_pref("toolkit.telemetry.updatePing.enabled", false);
-user_pref("toolkit.telemetry.fog.init_on_shutdown", false);
+user_pref("telemetry.fog.init_on_shutdown", false);
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
 user_pref("browser.ping-centre.telemetry", false);
@@ -52,17 +62,59 @@ user_pref("toolkit.coverage.opt-out", true);
 user_pref("breakpad.reportURL", "");
 user_pref("browser.newtabpage.activity-stream.telemetry.structuredIngestion.endpoint", "");
 
-// ==== Disable update / add-on / GMP phone-home endpoints ====
+// ==== Disable update / add-on / GMP / list phone-home endpoints ====
 user_pref("app.update.enabled", false);
 user_pref("app.update.auto", false);
 user_pref("app.update.url", "");
 user_pref("app.update.background.enabled", false);
 user_pref("app.update.background.scheduling.enabled", false);
+user_pref("app.update.background.interval", 31536000);
+user_pref("app.update.background.allowUpdatesForUnelevatedInstallations", false);
+user_pref("app.update.service.enabled", false);
+user_pref("app.update.staging.enabled", false);
+user_pref("app.update.BITS.enabled", false);
+user_pref("app.update.langpack.enabled", false);
+user_pref("app.update.checkInstallTime", false);
+// RemoteAgent is always running (BiDi), so this fully disables the update service.
+user_pref("app.update.disabledForTesting", true);
 user_pref("extensions.update.enabled", false);
+user_pref("extensions.update.autoUpdateDefault", false);
+user_pref("extensions.update.url", "");
+user_pref("extensions.update.background.url", "");
 user_pref("extensions.systemAddon.update.enabled", false);
 user_pref("extensions.systemAddon.update.url", "");
+user_pref("extensions.getAddons.cache.enabled", false);
+user_pref("extensions.blocklist.enabled", false);
+user_pref("extensions.blocklist.softblock.enabled", false);
+user_pref("extensions.blocklist.detailsURL", "");
+user_pref("extensions.blocklist.itemURL", "");
+user_pref("extensions.blocklist.addonItemURL", "");
 user_pref("media.gmp-manager.url", "");
+user_pref("media.gmp-manager.url.override", "");
 user_pref("media.gmp-manager.updateEnabled", false);
+user_pref("media.gmp-manager.chromium-update-url", "");
+user_pref("media.gmp-widevinecdm.allow-chromium-update", false);
+user_pref("media.gmp-widevinecdm.force-chromium-update", false);
+user_pref("browser.search.update", false);
+user_pref("browser.region.update.enabled", false);
+user_pref("browser.region.network.url", "");
+user_pref("browser.safebrowsing.provider.google.updateURL", "");
+user_pref("browser.safebrowsing.provider.google.gethashURL", "");
+user_pref("browser.safebrowsing.provider.google4.updateURL", "");
+user_pref("browser.safebrowsing.provider.google4.gethashURL", "");
+user_pref("browser.safebrowsing.provider.google4.dataSharing.enabled", false);
+user_pref("browser.safebrowsing.provider.google4.dataSharingURL", "");
+user_pref("browser.safebrowsing.provider.google5.enabled", false);
+user_pref("browser.safebrowsing.provider.google5.updateURL", "");
+user_pref("browser.safebrowsing.provider.google5.gethashURL", "");
+user_pref("browser.safebrowsing.provider.mozilla.updateURL", "");
+user_pref("browser.safebrowsing.provider.mozilla.gethashURL", "");
+user_pref("browser.safebrowsing.reportPhishURL", "");
+user_pref("services.settings.poll_interval", 31536000);
+user_pref("browser.newtabpage.activity-stream.unifiedAds.endpoint", "");
+user_pref("browser.newtabpage.activity-stream.unifiedAds.tiles.enabled", false);
+user_pref("browser.newtabpage.activity-stream.unifiedAds.spocs.enabled", false);
+user_pref("browser.newtabpage.activity-stream.unifiedAds.adsFeed.enabled", false);
 
 // ==== Brave-style privacy defaults ====
 user_pref("privacy.trackingprotection.enabled", true);
@@ -93,7 +145,7 @@ mod tests {
             "toolkit.telemetry.newProfilePing.enabled\", false",
             "toolkit.telemetry.bhrPing.enabled\", false",
             "toolkit.telemetry.updatePing.enabled\", false",
-            "toolkit.telemetry.fog.init_on_shutdown\", false",
+            "telemetry.fog.init_on_shutdown\", false",
             "datareporting.policy.dataSubmissionEnabled\", false",
             "datareporting.healthreport.uploadEnabled\", false",
             "browser.ping-centre.telemetry\", false",
@@ -130,11 +182,50 @@ mod tests {
             "app.update.url\", \"\"",
             "app.update.background.enabled\", false",
             "app.update.background.scheduling.enabled\", false",
+            "app.update.background.allowUpdatesForUnelevatedInstallations\", false",
+            "app.update.service.enabled\", false",
+            "app.update.staging.enabled\", false",
+            "app.update.BITS.enabled\", false",
+            "app.update.langpack.enabled\", false",
+            "app.update.checkInstallTime\", false",
+            "app.update.disabledForTesting\", true",
             "extensions.update.enabled\", false",
+            "extensions.update.autoUpdateDefault\", false",
+            "extensions.update.url\", \"\"",
+            "extensions.update.background.url\", \"\"",
             "extensions.systemAddon.update.enabled\", false",
             "extensions.systemAddon.update.url\", \"\"",
+            "extensions.getAddons.cache.enabled\", false",
+            "extensions.blocklist.enabled\", false",
+            "extensions.blocklist.softblock.enabled\", false",
+            "extensions.blocklist.detailsURL\", \"\"",
+            "extensions.blocklist.itemURL\", \"\"",
+            "extensions.blocklist.addonItemURL\", \"\"",
             "media.gmp-manager.url\", \"\"",
+            "media.gmp-manager.url.override\", \"\"",
             "media.gmp-manager.updateEnabled\", false",
+            "media.gmp-manager.chromium-update-url\", \"\"",
+            "media.gmp-widevinecdm.allow-chromium-update\", false",
+            "media.gmp-widevinecdm.force-chromium-update\", false",
+            "browser.search.update\", false",
+            "browser.region.update.enabled\", false",
+            "browser.region.network.url\", \"\"",
+            "browser.safebrowsing.provider.google.updateURL\", \"\"",
+            "browser.safebrowsing.provider.google.gethashURL\", \"\"",
+            "browser.safebrowsing.provider.google4.updateURL\", \"\"",
+            "browser.safebrowsing.provider.google4.gethashURL\", \"\"",
+            "browser.safebrowsing.provider.google4.dataSharing.enabled\", false",
+            "browser.safebrowsing.provider.google4.dataSharingURL\", \"\"",
+            "browser.safebrowsing.provider.google5.enabled\", false",
+            "browser.safebrowsing.provider.google5.updateURL\", \"\"",
+            "browser.safebrowsing.provider.google5.gethashURL\", \"\"",
+            "browser.safebrowsing.provider.mozilla.updateURL\", \"\"",
+            "browser.safebrowsing.provider.mozilla.gethashURL\", \"\"",
+            "browser.safebrowsing.reportPhishURL\", \"\"",
+            "browser.newtabpage.activity-stream.unifiedAds.endpoint\", \"\"",
+            "browser.newtabpage.activity-stream.unifiedAds.tiles.enabled\", false",
+            "browser.newtabpage.activity-stream.unifiedAds.spocs.enabled\", false",
+            "browser.newtabpage.activity-stream.unifiedAds.adsFeed.enabled\", false",
         ];
         for pref in required {
             assert!(
@@ -147,6 +238,32 @@ mod tests {
         assert!(!ZERO_TELEMETRY_USER_JS.contains("pingsender"));
         assert!(!ZERO_TELEMETRY_USER_JS.contains("mozilla.org/telemetry"));
         assert!(!ZERO_TELEMETRY_USER_JS.contains("https://"));
+        assert!(!ZERO_TELEMETRY_USER_JS.contains("http://"));
+        assert!(!ZERO_TELEMETRY_USER_JS.contains("toolkit.telemetry.fog.init_on_shutdown"));
+    }
+
+    #[test]
+    fn write_profile_files_writes_both_pref_files() {
+        let dir = std::env::temp_dir().join(format!("cross-privacy-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let extra = "user_pref(\"browser.startup.page\", 0);\n";
+        write_profile_files(&dir, extra).unwrap();
+        for name in ["user.js", "prefs.js"] {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert!(text.contains("user_pref(\"telemetry.fog.init_on_shutdown\", false);"));
+            assert!(text.contains("user_pref(\"media.gmp-manager.updateEnabled\", false);"));
+            assert!(
+                text.contains("user_pref(\"media.gmp-widevinecdm.allow-chromium-update\", false);")
+            );
+            assert!(text.contains("user_pref(\"extensions.systemAddon.update.enabled\", false);"));
+            assert!(text.contains("user_pref(\"extensions.update.enabled\", false);"));
+            assert!(text.contains("user_pref(\"app.update.background.enabled\", false);"));
+            assert!(text.contains("user_pref(\"app.update.disabledForTesting\", true);"));
+            assert!(text.contains(extra.trim()));
+            assert!(!text.contains("https://"));
+            assert!(!text.contains("update.xml"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
