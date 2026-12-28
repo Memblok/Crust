@@ -614,3 +614,27 @@ fn save_workspaces(w: &Workspaces) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn prepare_host_profile_writes_zero_telemetry_policy() {
+        let dir = std::env::temp_dir().join(format!("cross-host-profile-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        prepare_host_profile(&dir).expect("prepare host profile");
+        let user_js = fs::read_to_string(dir.join("user.js")).expect("user.js");
+        let prefs_js = fs::read_to_string(dir.join("prefs.js")).expect("prefs.js");
+        for text in [&user_js, &prefs_js] {
+            assert!(text.contains("toolkit.telemetry.enabled\", false"));
+            assert!(text.contains("app.update.enabled\", false"));
+            assert!(text.contains("media.gmp-manager.url\", \"\""));
+            assert!(text.contains("toolkit.telemetry.fog.init_on_shutdown\", false"));
+            assert!(text.contains("toolkit.legacyUserProfileCustomizations.stylesheets\", true"));
+        }
+        assert!(dir.join("chrome/userChrome.css").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

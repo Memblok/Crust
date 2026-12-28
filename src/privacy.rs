@@ -1,8 +1,9 @@
 //! Zero-telemetry Gecko profile policy for Cross.
 //! Every pref below is written into the Gecko profile's `user.js` on each
 //! engine launch, so a fresh or reused profile starts locked down.
-//! Locked here means set via `user_pref` on every launch; true Firefox policy
-//! locking additionally needs `policies.json`, which Cross does not ship.
+//! Locked here means set via `user_pref` on every launch. Cross does not ship
+//! install-dir `policies.json` (would need Program Files writes); prefs are the
+//! enforced layer and are rewritten on every launch.
 //! Pref sources: shipped Zen 1.24.1b `defaults/preferences/firefox.js` (REA)
 //! plus Brave-style strict tracking/fingerprint blocking.
 
@@ -18,6 +19,7 @@ user_pref("toolkit.telemetry.firstShutdownPing.enabled", false);
 user_pref("toolkit.telemetry.newProfilePing.enabled", false);
 user_pref("toolkit.telemetry.bhrPing.enabled", false);
 user_pref("toolkit.telemetry.updatePing.enabled", false);
+user_pref("toolkit.telemetry.fog.init_on_shutdown", false);
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
 user_pref("browser.ping-centre.telemetry", false);
@@ -50,6 +52,18 @@ user_pref("toolkit.coverage.opt-out", true);
 user_pref("breakpad.reportURL", "");
 user_pref("browser.newtabpage.activity-stream.telemetry.structuredIngestion.endpoint", "");
 
+// ==== Disable update / add-on / GMP phone-home endpoints ====
+user_pref("app.update.enabled", false);
+user_pref("app.update.auto", false);
+user_pref("app.update.url", "");
+user_pref("app.update.background.enabled", false);
+user_pref("app.update.background.scheduling.enabled", false);
+user_pref("extensions.update.enabled", false);
+user_pref("extensions.systemAddon.update.enabled", false);
+user_pref("extensions.systemAddon.update.url", "");
+user_pref("media.gmp-manager.url", "");
+user_pref("media.gmp-manager.updateEnabled", false);
+
 // ==== Brave-style privacy defaults ====
 user_pref("privacy.trackingprotection.enabled", true);
 user_pref("privacy.trackingprotection.socialtracking.enabled", true);
@@ -79,6 +93,7 @@ mod tests {
             "toolkit.telemetry.newProfilePing.enabled\", false",
             "toolkit.telemetry.bhrPing.enabled\", false",
             "toolkit.telemetry.updatePing.enabled\", false",
+            "toolkit.telemetry.fog.init_on_shutdown\", false",
             "datareporting.policy.dataSubmissionEnabled\", false",
             "datareporting.healthreport.uploadEnabled\", false",
             "browser.ping-centre.telemetry\", false",
@@ -110,6 +125,16 @@ mod tests {
             "toolkit.coverage.opt-out\", true",
             "breakpad.reportURL\", \"\"",
             "browser.newtabpage.activity-stream.telemetry.structuredIngestion.endpoint\", \"\"",
+            "app.update.enabled\", false",
+            "app.update.auto\", false",
+            "app.update.url\", \"\"",
+            "app.update.background.enabled\", false",
+            "app.update.background.scheduling.enabled\", false",
+            "extensions.update.enabled\", false",
+            "extensions.systemAddon.update.enabled\", false",
+            "extensions.systemAddon.update.url\", \"\"",
+            "media.gmp-manager.url\", \"\"",
+            "media.gmp-manager.updateEnabled\", false",
         ];
         for pref in required {
             assert!(
