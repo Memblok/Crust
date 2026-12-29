@@ -1,8 +1,10 @@
-//! Local JSON stores for Cross browser features: history, bookmarks, downloads
-//! and per-tab flags (pin/mute). Files live beside `state.json` under the Cross
-//! data directory and are safe to rebuild if missing.
+//! Local JSON stores for Cross browser features: history, bookmarks, downloads,
+//! per-tab flags (pin/mute), session snapshots, suspended workspaces and
+//! permission rules. Files live beside `state.json` under the Cross data
+//! directory and are safe to rebuild if missing.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -390,6 +392,247 @@ impl TabFlags {
     }
 }
 
+// ---- Omnibox suggestions -------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub kind: String,
+    pub title: String,
+    pub url: String,
+}
+
+/// Bookmark and history matches for an omnibox query, ranked without a limit:
+/// title/URL prefix matches first, then bookmarks before history, newest first.
+/// Dedupes by exact URL with bookmarks winning. Empty query returns no matches.
+pub fn match_suggestions(bookmarks: &Bookmarks, history: &History, query: &str) -> Vec<Suggestion> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut scored: Vec<(u8, u8, u64, Suggestion)> = Vec::new();
+    for bookmark in bookmarks.list() {
+        if seen.contains(&bookmark.url) {
+            continue;
+        }
+        let title = bookmark.title.to_lowercase();
+        let url = bookmark.url.to_lowercase();
+        if !title.contains(&q) && !url.contains(&q) {
+            continue;
+        }
+        seen.insert(bookmark.url.clone());
+        let prefix = u8::from(!(title.starts_with(&q) || url.starts_with(&q)));
+        let display = if bookmark.title.trim().is_empty() {
+            host_title(&bookmark.url)
+        } else {
+            bookmark.title.clone()
+        };
+        scored.push((
+            prefix,
+            0,
+            bookmark.created_at,
+            Suggestion {
+                kind: "bookmark".to_string(),
+                title: display,
+                url: bookmark.url.clone(),
+            },
+        ));
+    }
+    for entry in history.recent("", usize::MAX) {
+        if seen.contains(&entry.url) {
+            continue;
+        }
+        let title = entry.title.to_lowercase();
+        let url = entry.url.to_lowercase();
+        if !title.contains(&q) && !url.contains(&q) {
+            continue;
+        }
+        seen.insert(entry.url.clone());
+        let prefix = u8::from(!(title.starts_with(&q) || url.starts_with(&q)));
+        scored.push((
+            prefix,
+            1,
+            entry.visited_at,
+            Suggestion {
+                kind: "history".to_string(),
+                title: entry.title.clone(),
+                url: entry.url.clone(),
+            },
+        ));
+    }
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
+    scored.into_iter().map(|(_, _, _, s)| s).collect()
+}
+
+// ---- Session snapshot: restore on start / quit ---------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionTab {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionStore {
+    #[serde(default)]
+    pub tabs: Vec<SessionTab>,
+}
+
+impl SessionStore {
+    pub fn load(path: &Path) -> Self {
+        load_json(path)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        save_json(path, self)
+    }
+
+    pub fn clear(path: &Path) -> Result<(), String> {
+        Self::default().save(path)
+    }
+}
+
+// ---- Suspended workspaces ------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SuspendedTab {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SuspendedWorkspace {
+    pub workspace: String,
+    #[serde(default)]
+    pub tabs: Vec<SuspendedTab>,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Suspended {
+    #[serde(default)]
+    pub workspaces: Vec<SuspendedWorkspace>,
+}
+
+impl Suspended {
+    pub fn load(path: &Path) -> Self {
+        load_json(path)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        save_json(path, self)
+    }
+
+    pub fn list(&self) -> Vec<SuspendedWorkspace> {
+        let mut out = self.workspaces.clone();
+        out.sort_by(|a, b| a.workspace.cmp(&b.workspace));
+        out
+    }
+
+    /// Merge closed tabs into a workspace's suspended list, deduping by URL.
+    /// Returns the workspace's full suspended list after the merge.
+    pub fn merge_suspended(&mut self, workspace: &str, tabs: &[SuspendedTab]) -> Vec<SuspendedTab> {
+        let index = match self
+            .workspaces
+            .iter()
+            .position(|w| w.workspace == workspace)
+        {
+            Some(index) => index,
+            None => {
+                self.workspaces.push(SuspendedWorkspace {
+                    workspace: workspace.to_string(),
+                    tabs: Vec::new(),
+                });
+                self.workspaces.len() - 1
+            }
+        };
+        let entry = &mut self.workspaces[index];
+        for tab in tabs {
+            if !entry.tabs.iter().any(|t| t.url == tab.url) {
+                entry.tabs.push(tab.clone());
+            }
+        }
+        entry.tabs.clone()
+    }
+
+    pub fn take(&mut self, workspace: &str) -> Vec<SuspendedTab> {
+        match self
+            .workspaces
+            .iter()
+            .position(|w| w.workspace == workspace)
+        {
+            Some(index) => self.workspaces.remove(index).tabs,
+            None => Vec::new(),
+        }
+    }
+
+    pub fn put_remaining(&mut self, workspace: &str, tabs: &[SuspendedTab]) {
+        self.workspaces.retain(|w| w.workspace != workspace);
+        if !tabs.is_empty() {
+            self.workspaces.push(SuspendedWorkspace {
+                workspace: workspace.to_string(),
+                tabs: tabs.to_vec(),
+            });
+        }
+    }
+}
+
+// ---- Permission decisions ------------------------------------------------
+
+pub const PERMISSION_STATES: [&str; 3] = ["granted", "denied", "prompt"];
+
+pub fn is_permission_state(state: &str) -> bool {
+    PERMISSION_STATES.contains(&state)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    pub origin: String,
+    pub permission: String,
+    pub state: String,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Permissions {
+    #[serde(default)]
+    pub rules: Vec<PermissionRule>,
+}
+
+impl Permissions {
+    pub fn load(path: &Path) -> Self {
+        load_json(path)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        save_json(path, self)
+    }
+
+    pub fn list(&self) -> Vec<PermissionRule> {
+        let mut out = self.rules.clone();
+        out.sort_by(|a, b| {
+            a.origin
+                .cmp(&b.origin)
+                .then(a.permission.cmp(&b.permission))
+        });
+        out
+    }
+
+    pub fn set(&mut self, origin: &str, permission: &str, state: &str) -> Result<(), String> {
+        if !is_permission_state(state) {
+            return Err(format!("unknown permission state '{state}'"));
+        }
+        self.rules
+            .retain(|r| !(r.origin == origin && r.permission == permission));
+        if state != "prompt" {
+            self.rules.push(PermissionRule {
+                origin: origin.to_string(),
+                permission: permission.to_string(),
+                state: state.to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,6 +744,125 @@ mod tests {
         assert_eq!(loaded.muted, vec!["ctx-1".to_string()]);
         loaded.forget("ctx-1");
         assert!(!loaded.is_muted("ctx-1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn suggestions_rank_prefix_bookmarks_then_newest_history_without_dupes() {
+        let mut bookmarks = Bookmarks::default();
+        bookmarks.add("https://rust-lang.org", "Rust", "").unwrap();
+        bookmarks
+            .add("https://example.com/rust-guide", "Guide", "")
+            .unwrap();
+        let mut history = History::default();
+        history.add("https://rust-lang.org", "Rust dup").unwrap();
+        history
+            .add("https://blog.example/rust", "Learning Rust")
+            .unwrap();
+        history
+            .add("https://news.example/other", "Daily news")
+            .unwrap();
+
+        assert!(match_suggestions(&bookmarks, &history, "  ").is_empty());
+
+        let out = match_suggestions(&bookmarks, &history, "RUST");
+        assert_eq!(out.len(), 3);
+        // Prefix matches on bookmarks come first; bookmark beats history for the same URL.
+        assert_eq!(out[0].kind, "bookmark");
+        assert_eq!(out[0].url, "https://rust-lang.org");
+        assert_eq!(out[1].url, "https://example.com/rust-guide");
+        assert_eq!(out[2].kind, "history");
+        assert_eq!(out[2].url, "https://blog.example/rust");
+
+        // A bookmark whose title does not match does not hide a matching history entry.
+        let mut b2 = Bookmarks::default();
+        b2.add("https://example.com", "Example", "").unwrap();
+        let mut h2 = History::default();
+        h2.add("https://example.com", "Example news").unwrap();
+        let out = match_suggestions(&b2, &h2, "news");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kind, "history");
+    }
+
+    #[test]
+    fn session_store_roundtrips_and_clears() {
+        let dir = temp("session");
+        let path = dir.join("session.json");
+        let store = SessionStore {
+            tabs: vec![
+                SessionTab {
+                    title: "One".into(),
+                    url: "https://example.com/1".into(),
+                },
+                SessionTab {
+                    title: "Two".into(),
+                    url: "https://example.com/2".into(),
+                },
+            ],
+        };
+        store.save(&path).unwrap();
+        let loaded = SessionStore::load(&path);
+        assert_eq!(loaded, store);
+        SessionStore::clear(&path).unwrap();
+        assert!(SessionStore::load(&path).tabs.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn suspended_merges_dedupes_takes_and_keeps_remaining() {
+        let dir = temp("suspended");
+        let path = dir.join("suspended.json");
+        let mut s = Suspended::default();
+        let a = SuspendedTab {
+            title: "A".into(),
+            url: "https://example.com/a".into(),
+        };
+        let b = SuspendedTab {
+            title: "B".into(),
+            url: "https://example.com/b".into(),
+        };
+        s.merge_suspended("work", std::slice::from_ref(&a));
+        let merged = s.merge_suspended("work", &[a.clone(), b.clone()]);
+        assert_eq!(merged.len(), 2);
+        let merged = s.merge_suspended("home", std::slice::from_ref(&b));
+        assert_eq!(merged.len(), 1);
+        s.save(&path).unwrap();
+
+        let mut loaded = Suspended::load(&path);
+        assert_eq!(loaded.list().len(), 2);
+        let taken = loaded.take("work");
+        assert_eq!(taken.len(), 2);
+        loaded.put_remaining("work", &[a.clone()]);
+        assert_eq!(loaded.list().len(), 2);
+        loaded.put_remaining("work", &[]);
+        assert_eq!(loaded.list().len(), 1);
+        assert_eq!(loaded.list()[0].workspace, "home");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn permissions_set_lists_and_prompt_removes_rule() {
+        let dir = temp("permissions");
+        let path = dir.join("permissions.json");
+        let mut p = Permissions::default();
+        assert!(p
+            .set("https://example.com", "geolocation", "bogus")
+            .is_err());
+        p.set("https://example.com", "geolocation", "granted")
+            .unwrap();
+        p.set("https://example.com", "notifications", "denied")
+            .unwrap();
+        p.set("https://example.com", "geolocation", "denied")
+            .unwrap();
+        assert_eq!(p.list().len(), 2);
+        p.save(&path).unwrap();
+
+        let mut loaded = Permissions::load(&path);
+        loaded
+            .set("https://example.com", "geolocation", "prompt")
+            .unwrap();
+        assert_eq!(loaded.list().len(), 1);
+        assert_eq!(loaded.list()[0].permission, "notifications");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

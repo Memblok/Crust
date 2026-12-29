@@ -151,7 +151,7 @@ fn open_cmd(args: &[String]) -> Result<(), String> {
     state.record_visit(&url);
     state.save(&state_path()).map_err(|e| e.to_string())?;
     println!("opening tab {id} in cross: {url}");
-    launch_gui(Some(url))
+    launch_gui(StartTarget::One(url))
 }
 
 /// Local session bookkeeping only. Live tabs belong to the running Gecko engine.
@@ -313,17 +313,50 @@ fn gui_cmd(args: &[String]) -> Result<(), String> {
         i += 1;
     }
     let s = Settings::load(&settings_path());
-    let start = match initial {
-        Some(text) => resolve_input(&text, &s).ok_or("missing url after --url")?,
+    let start = start_target(initial, &s, &data_dir().join("session.json"))?;
+    launch_gui(start)
+}
+
+#[derive(Debug, PartialEq)]
+enum StartTarget {
+    One(String),
+    Restore(Vec<String>),
+}
+
+/// Pick what the GUI opens on start: explicit --url only, else the saved
+/// session tabs when enabled, else home_url (or about:blank).
+fn start_target(
+    initial: Option<String>,
+    settings: &Settings,
+    session_path: &Path,
+) -> Result<StartTarget, String> {
+    match initial {
+        Some(text) => Ok(StartTarget::One(
+            resolve_input(&text, settings).ok_or("missing url after --url")?,
+        )),
         None => {
-            if s.home_url.trim().is_empty() {
-                "about:blank".to_string()
+            let restored: Vec<String> = if settings.restore_session_on_start {
+                library::SessionStore::load(session_path)
+                    .tabs
+                    .into_iter()
+                    .map(|tab| tab.url.trim().to_string())
+                    .filter(|url| !url.is_empty())
+                    .collect()
             } else {
-                s.home_url.clone()
+                Vec::new()
+            };
+            if restored.is_empty() {
+                let home = if settings.home_url.trim().is_empty() {
+                    "about:blank".to_string()
+                } else {
+                    settings.home_url.clone()
+                };
+                Ok(StartTarget::One(home))
+            } else {
+                Ok(StartTarget::Restore(restored))
             }
         }
-    };
-    launch_gui(Some(start))
+    }
 }
 
 fn resolve_gecko_binary(settings: &Settings) -> Result<PathBuf, String> {
@@ -450,16 +483,9 @@ fn connect_bidi(port: u16, timeout: Duration) -> Result<BiDiClient, String> {
     ))
 }
 
-fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
+fn launch_gui(start: StartTarget) -> Result<(), String> {
     let settings = Settings::load(&settings_path());
     let binary = resolve_gecko_binary(&settings)?;
-    let start_url = initial_url.unwrap_or_else(|| {
-        if settings.home_url.trim().is_empty() {
-            "about:blank".to_string()
-        } else {
-            settings.home_url.clone()
-        }
-    });
     let engine_port = settings.remote_debugging_port;
     if port_in_use(engine_port) {
         return Err(format!(
@@ -498,10 +524,19 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
             "Gecko engine did not open remote-debugging port {engine_port}. Check profile_dir and engine_path."
         ));
     }
-    if let Err(e) = server.open_initial_tab(&start_url) {
+    let opened = match &start {
+        StartTarget::One(url) => server
+            .open_initial_tab(url)
+            .map(|_| ())
+            .map_err(|e| format!("cannot open {url} in Gecko engine: {e}")),
+        StartTarget::Restore(urls) => server
+            .open_start_tabs(urls)
+            .map_err(|e| format!("cannot restore saved tabs in Gecko engine: {e}")),
+    };
+    if let Err(e) = opened {
         server.stop();
         server.close_engine();
-        return Err(format!("cannot open {start_url} in Gecko engine: {e}"));
+        return Err(e);
     }
 
     let host_profile = data_dir().join("gecko-shell-profile");
@@ -590,6 +625,11 @@ fn launch_gui(initial_url: Option<String>) -> Result<(), String> {
             break;
         }
     }
+    // Quit path (shell close button or OS window X): snapshot live engine tabs
+    // before shutting the engine down so the next launch can restore them.
+    if let Err(e) = server.snapshot_session(&data_dir().join("session.json")) {
+        eprintln!("cross: could not snapshot session on quit: {e}");
+    }
     server.stop();
     server.close_engine();
     Ok(())
@@ -644,6 +684,69 @@ mod tests {
         }
         assert!(dir.join("chrome/userChrome.css").exists());
         assert!(!dir.join("policies.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_target_prefers_explicit_url_then_saved_session_then_home() {
+        let dir = std::env::temp_dir().join(format!("cross-start-target-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let session = dir.join("session.json");
+        let mut settings = Settings::default();
+        settings.home_url = "https://home.example".to_string();
+
+        // No session yet: opens home.
+        assert_eq!(
+            start_target(None, &settings, &session).unwrap(),
+            StartTarget::One("https://home.example".to_string())
+        );
+        // Explicit --url wins and resolves search text.
+        assert_eq!(
+            start_target(Some("rust lang".to_string()), &settings, &session).unwrap(),
+            StartTarget::One("https://search.brave.com/search?q=rust+lang".to_string())
+        );
+
+        library::SessionStore {
+            tabs: vec![
+                library::SessionTab {
+                    title: "One".into(),
+                    url: "https://example.com/1".into(),
+                },
+                library::SessionTab {
+                    title: "Blank".into(),
+                    url: "   ".into(),
+                },
+                library::SessionTab {
+                    title: "Two".into(),
+                    url: "https://example.com/2".into(),
+                },
+            ],
+        }
+        .save(&session)
+        .unwrap();
+
+        // Saved tabs restore only when the setting is on and not overridden.
+        assert_eq!(
+            start_target(None, &settings, &session).unwrap(),
+            StartTarget::Restore(vec![
+                "https://example.com/1".to_string(),
+                "https://example.com/2".to_string()
+            ])
+        );
+        assert_eq!(
+            start_target(Some("example.com".to_string()), &settings, &session).unwrap(),
+            StartTarget::One("https://example.com".to_string())
+        );
+        settings.restore_session_on_start = false;
+        assert_eq!(
+            start_target(None, &settings, &session).unwrap(),
+            StartTarget::One("https://home.example".to_string())
+        );
+        settings.home_url = String::new();
+        assert_eq!(
+            start_target(None, &settings, &session).unwrap(),
+            StartTarget::One("about:blank".to_string())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

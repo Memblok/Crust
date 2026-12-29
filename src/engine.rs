@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
@@ -50,13 +51,15 @@ pub struct BiDiClient {
     events: Vec<(String, Value)>,
 }
 
-/// Lifecycle events used for real loading state (BiDi has no numeric progress).
-const LOAD_EVENTS: [&str; 5] = [
+/// Lifecycle events used for real loading state (BiDi has no numeric progress),
+/// plus file input picker openings so the shell can supply selected paths.
+const SESSION_EVENTS: [&str; 6] = [
     "browsingContext.navigationStarted",
     "browsingContext.load",
     "browsingContext.domContentLoaded",
     "browsingContext.navigationAborted",
     "browsingContext.navigationFailed",
+    "input.fileDialogOpened",
 ];
 
 impl BiDiClient {
@@ -90,10 +93,10 @@ impl BiDiClient {
         // Subscribe to load lifecycle events. Older Gecko builds may reject an
         // individual event name, so fall back to one-by-one subscriptions.
         if client
-            .call("session.subscribe", json!({ "events": LOAD_EVENTS }))
+            .call("session.subscribe", json!({ "events": SESSION_EVENTS }))
             .is_err()
         {
-            for event in LOAD_EVENTS {
+            for event in SESSION_EVENTS {
                 let _ = client.call("session.subscribe", json!({ "events": [event] }));
             }
         }
@@ -352,6 +355,38 @@ impl BiDiClient {
             .unwrap_or(false))
     }
 
+    /// Supply files to the page's file input described by a pending dialog.
+    pub fn set_files(
+        &mut self,
+        context: &str,
+        element: &Value,
+        files: &[String],
+    ) -> Result<(), BiDiError> {
+        self.call(
+            "input.setFiles",
+            json!({ "context": context, "element": element, "files": files }),
+        )?;
+        Ok(())
+    }
+
+    /// Set a site permission through BiDi (`granted`, `denied`, or `prompt`).
+    pub fn set_permission(
+        &mut self,
+        origin: &str,
+        permission: &str,
+        state: &str,
+    ) -> Result<(), BiDiError> {
+        self.call(
+            "permissions.setPermission",
+            json!({
+                "descriptor": { "name": permission },
+                "state": state,
+                "origin": origin,
+            }),
+        )?;
+        Ok(())
+    }
+
     pub fn close_browser(&mut self) -> Result<(), BiDiError> {
         self.call("browser.close", json!({}))?;
         Ok(())
@@ -395,6 +430,16 @@ pub fn parse_tree(result: &Value) -> Vec<RdpTarget> {
         .collect()
 }
 
+/// A file input picker opened by page content and waiting for selected paths.
+#[derive(Debug, Clone)]
+pub struct FileDialog {
+    pub id: String,
+    pub context: String,
+    pub multiple: bool,
+    /// Serialized BiDi node reference kept server-side for `input.setFiles`.
+    element: Value,
+}
+
 /// A persistent, reconnecting link to one engine remote agent. The HTTP server
 /// shares this across request threads; each command runs under the mutex.
 pub struct EngineLink {
@@ -406,6 +451,9 @@ pub struct EngineLink {
     info: Mutex<HashMap<String, (Instant, String, String)>>,
     /// True while a context is loading, driven by BiDi load lifecycle events.
     loads: Mutex<HashMap<String, bool>>,
+    /// File input pickers reported via `input.fileDialogOpened`.
+    file_dialogs: Mutex<Vec<FileDialog>>,
+    next_dialog_id: AtomicU64,
 }
 
 impl EngineLink {
@@ -416,6 +464,8 @@ impl EngineLink {
             viewports: Mutex::new(HashMap::new()),
             info: Mutex::new(HashMap::new()),
             loads: Mutex::new(HashMap::new()),
+            file_dialogs: Mutex::new(Vec::new()),
+            next_dialog_id: AtomicU64::new(0),
         }
     }
 
@@ -441,24 +491,40 @@ impl EngineLink {
     }
 
     fn apply_events(&self, events: Vec<(String, Value)>) {
-        if events.is_empty() {
-            return;
-        }
-        let Ok(mut loads) = self.loads.lock() else {
-            return;
-        };
         for (method, params) in events {
             let Some(context) = params.get("context").and_then(Value::as_str) else {
                 continue;
             };
             match method.as_str() {
                 "browsingContext.navigationStarted" => {
-                    loads.insert(context.to_string(), true);
+                    if let Ok(mut loads) = self.loads.lock() {
+                        loads.insert(context.to_string(), true);
+                    }
                 }
                 "browsingContext.load"
                 | "browsingContext.navigationAborted"
                 | "browsingContext.navigationFailed" => {
-                    loads.insert(context.to_string(), false);
+                    if let Ok(mut loads) = self.loads.lock() {
+                        loads.insert(context.to_string(), false);
+                    }
+                }
+                "input.fileDialogOpened" => {
+                    let Some(element) = params.get("element").cloned() else {
+                        continue;
+                    };
+                    let multiple = params
+                        .get("multiple")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Ok(mut dialogs) = self.file_dialogs.lock() {
+                        let id = self.next_dialog_id.fetch_add(1, Ordering::Relaxed) + 1;
+                        dialogs.push(FileDialog {
+                            id: format!("fd-{id}"),
+                            context: context.to_string(),
+                            multiple,
+                            element,
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -587,6 +653,9 @@ impl EngineLink {
         if let Ok(mut loads) = self.loads.lock() {
             loads.remove(context);
         }
+        if let Ok(mut dialogs) = self.file_dialogs.lock() {
+            dialogs.retain(|d| d.context != context);
+        }
         result
     }
 
@@ -638,6 +707,62 @@ impl EngineLink {
             self.create_tab(Some(&url))?
         };
         Ok((new_context, url))
+    }
+
+    /// Pending file input pickers, after draining any events queued on the
+    /// engine socket with a cheap read-only round trip.
+    pub fn file_dialogs(&self) -> Vec<FileDialog> {
+        let _ = self.with_client(|c| c.call("browsingContext.getTree", json!({})).map(|_| ()));
+        self.file_dialogs
+            .lock()
+            .map(|dialogs| dialogs.clone())
+            .unwrap_or_default()
+    }
+
+    /// Supply selected paths to a pending file input picker.
+    pub fn accept_file_dialog(&self, id: &str, files: &[String]) -> Result<FileDialog, String> {
+        if files.is_empty() {
+            return Err("missing files".to_string());
+        }
+        if files.iter().any(|f| f.trim().is_empty()) {
+            return Err("file paths cannot be empty".to_string());
+        }
+        let dialog = self
+            .file_dialogs
+            .lock()
+            .map_err(|_| "file dialog lock poisoned".to_string())?
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or_else(|| format!("no pending file dialog '{id}'"))?;
+        self.with_client(|c| c.set_files(&dialog.context, &dialog.element, files))?;
+        if let Ok(mut dialogs) = self.file_dialogs.lock() {
+            dialogs.retain(|d| d.id != id);
+        }
+        Ok(dialog)
+    }
+
+    /// Drop a pending file dialog locally; BiDi has no native cancel command.
+    pub fn dismiss_file_dialog(&self, id: &str) -> Result<FileDialog, String> {
+        let mut dialogs = self
+            .file_dialogs
+            .lock()
+            .map_err(|_| "file dialog lock poisoned".to_string())?;
+        let index = dialogs
+            .iter()
+            .position(|d| d.id == id)
+            .ok_or_else(|| format!("no pending file dialog '{id}'"))?;
+        Ok(dialogs.remove(index))
+    }
+
+    /// Apply a site permission decision through BiDi.
+    pub fn set_permission(
+        &self,
+        origin: &str,
+        permission: &str,
+        state: &str,
+    ) -> Result<(), String> {
+        self.with_client(|c| c.set_permission(origin, permission, state))
     }
 
     /// Ask the engine to exit through BiDi; used when the cross shell window closes.
@@ -1020,6 +1145,89 @@ mod tests {
         let (new_context, url) = link.duplicate_tab("ctx-1").unwrap();
         assert_eq!(new_context, "ctx-dup");
         assert_eq!(url, "https://example.org/page");
+        drop(link);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn engine_link_tracks_file_dialogs_and_sets_permissions() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            loop {
+                let frame = match ws.read() {
+                    Ok(f) => f,
+                    Err(_) => break,
+                };
+                let Message::Text(text) = frame else { break };
+                let req: Value = serde_json::from_str(text.as_str()).unwrap();
+                let id = req["id"].as_u64().unwrap();
+                let method = req["method"].as_str().unwrap();
+                let params = &req["params"];
+                if method == "browsingContext.getTree" {
+                    ws.send(Message::Text(
+                        json!({
+                            "type": "event",
+                            "method": "input.fileDialogOpened",
+                            "params": {
+                                "context": "ctx-1",
+                                "element": { "sharedId": "el-1" },
+                                "multiple": true
+                            }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .unwrap();
+                }
+                let result = match method {
+                    "session.new" => json!({ "sessionId": "test" }),
+                    "session.subscribe" => json!({}),
+                    "browsingContext.getTree" => json!({
+                        "contexts": [
+                            { "context": "ctx-1", "url": "https://example.com", "originalOpener": null, "parent": null, "children": [] }
+                        ]
+                    }),
+                    "input.setFiles" => {
+                        assert_eq!(params["context"], "ctx-1");
+                        assert_eq!(params["element"]["sharedId"], "el-1");
+                        assert_eq!(params["files"], json!(["C:\\tmp\\a.txt", "C:\\tmp\\b.txt"]));
+                        json!({})
+                    }
+                    "permissions.setPermission" => {
+                        assert_eq!(params["descriptor"]["name"], "geolocation");
+                        assert_eq!(params["state"], "denied");
+                        assert_eq!(params["origin"], "https://example.com");
+                        json!({})
+                    }
+                    other => json!({ "error": format!("unexpected {other}") }),
+                };
+                let reply = json!({ "type": "success", "id": id, "result": result });
+                ws.send(Message::Text(reply.to_string().into())).unwrap();
+            }
+        });
+
+        let link = EngineLink::new(port);
+        let dialogs = link.file_dialogs();
+        assert_eq!(dialogs.len(), 1);
+        assert_eq!(dialogs[0].id, "fd-1");
+        assert_eq!(dialogs[0].context, "ctx-1");
+        assert!(dialogs[0].multiple);
+        assert!(link.accept_file_dialog("fd-1", &[]).is_err());
+        let files = vec!["C:\\tmp\\a.txt".to_string(), "C:\\tmp\\b.txt".to_string()];
+        link.accept_file_dialog("fd-1", &files).unwrap();
+        assert!(link.accept_file_dialog("fd-1", &files).is_err());
+
+        let dialogs = link.file_dialogs();
+        assert_eq!(dialogs.len(), 1);
+        assert_eq!(dialogs[0].id, "fd-2");
+        link.dismiss_file_dialog("fd-2").unwrap();
+        assert!(link.dismiss_file_dialog("fd-2").is_err());
+
+        link.set_permission("https://example.com", "geolocation", "denied")
+            .unwrap();
         drop(link);
         server.join().unwrap();
     }

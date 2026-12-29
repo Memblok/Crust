@@ -29,9 +29,11 @@ flowchart LR
 
 The shell paints the active engine tab as a polled screenshot and forwards
 pointer, wheel and keyboard input to the headless engine. Tabs are owned by
-the engine and synced from `/api/tabs`. At startup the engine's blank tab is
-navigated to the requested URL, extra startup tabs are closed, and stale shell
-sessions are ignored in served mode.
+the engine and synced from `/api/tabs`. At startup, with no explicit `--url`,
+`restore_session_on_start` enabled and tabs in `session.json`, the engine opens
+every saved tab; otherwise the engine's blank tab is navigated to `home_url`.
+Extra startup tabs are closed, and stale shell sessions are ignored in served
+mode. `--url` (or `cross open`) opens only that one URL.
 
 ## Layout
 
@@ -42,7 +44,7 @@ sessions are ignored in served mode.
 | `src/server.rs` | Local HTTP server, request guard, shell bridge and tab/navigation/input routes |
 | `src/settings.rs` | Typed settings, TOML load/save, validated `set` |
 | `src/features.rs` | URL/search resolution and local tab/workspace state bookkeeping |
-| `src/library.rs` | JSON-backed history, bookmarks, downloads and tab pin/mute flags |
+| `src/library.rs` | JSON-backed history, bookmarks, downloads, tab pin/mute flags, session snapshots, suspended workspaces and permission rules |
 | `cross-shell.html` | Browser UI, compiled into `cross.exe` with `include_str!` |
 | `assets/cross.ico` | Windows icon embedded by `build.rs` |
 
@@ -50,6 +52,7 @@ Data lives in `%LOCALAPPDATA%\cross\`:
 
 - `settings.toml`, `state.json`, `workspaces.json` - configuration and CLI bookkeeping.
 - `history.json`, `bookmarks.json`, `downloads.json`, `tab-flags.json` - bridge API library data.
+- `session.json`, `suspended.json`, `permissions.json` - saved session tabs, suspended workspaces and granted/denied permission rules.
 - `gecko-profile\` — headless Gecko engine profile (cookies/cache/site storage).
 - `gecko-shell-profile\` — Firefox host window profile with hidden-chrome CSS.
 - `webview2\`, `profile\`, `shell-profile\` — leftovers from earlier builds, unused.
@@ -84,9 +87,15 @@ Used live:
   locations, including `%LOCALAPPDATA%\Programs\Mozilla Firefox\core\firefox.exe`.
   A path ending in `zen.exe` is rejected.
 - `profile_dir`, `remote_debugging_port` — headless engine profile and BiDi port.
-- `home_url` — initial page when no `--url` is given.
-- `search_template` - used when address-bar input is search text; defaults to
-  Brave Search (`https://search.brave.com/search?q={}`).
+- `home_url` — initial page when no `--url` is given and no session is restored.
+- `restore_session_on_start` — GUI startup opens tabs saved in `session.json`
+  instead of `home_url` when no `--url` is given.
+- `confirm_before_quit` — read by the shell from `/api/settings` or
+  `/api/session`; the shell shows its own confirm dialog before calling
+  `/api/window {"action":"close"}`.
+- `search_template` - used when address-bar input is search text and for the
+  omnibox search suggestion; defaults to Brave Search
+  (`https://search.brave.com/search?q={}`).
 - `theme_accent` — CSS accent color applied by the shell.
 - `override_page_shortcuts` — lets cross capture page shortcuts listed in the shell.
 
@@ -109,8 +118,11 @@ shell yet.
   reload, and keyboard shortcuts (`Ctrl+L`, `Ctrl+K`, `Ctrl+T`, `Ctrl+W`,
   `Ctrl+R`, `Ctrl+\`, `Ctrl+,`, and others defined in `cross-shell.html`).
 - **Startup** writes engine prefs that disable restore-from-crash and startup
-  UI, navigates the initial blank engine tab to the requested URL, and closes
-  extra startup tabs.
+  UI, opens the requested URL or saved session tabs, and closes extra startup
+  tabs.
+- **Quit** snapshots the live engine tabs (excluding `about:blank`) to
+  `session.json` before engine shutdown on every quit path the host can observe:
+  the shell close button (`/api/window {"action":"close"}`) and the OS window X.
 
 ## Dev server: `cross serve` + API
 
@@ -148,6 +160,15 @@ headless at `about:blank`, then the shell connects and opens the page.
 | `/api/duplicate` | POST | `{"context":"..."}` opens a new engine tab at that context's URL → `{"ok","context":new_id,"source":old_id,"url"}` |
 | `/api/pin` | POST | `{"context":"...", "pinned?":bool}`; omitting `pinned` toggles → `{"ok","context","pinned":bool}` |
 | `/api/mute` | POST | `{"context":"...", "muted?":bool}`; omitting `muted` toggles → `{"ok","context","muted":bool}` |
+| `/api/suggest` | GET | `?q=<encoded>&limit=<n default 8 clamp 1..20>` → `{"ok":true,"query":"...","suggestions":[{"kind":"bookmark"\|"history"\|"search"\|"url","title","url"}]}`; case-insensitive substring on bookmarks + history titles/URLs, deduped by exact URL (bookmark wins), prefix matches first, then bookmarks then newest visits, capped by `limit`; if room, appends one `url` (host/URL input) or `search` (`search_template`) suggestion; empty `q` returns `[]` |
+| `/api/session` | GET | `{"ok":true,"restore_session_on_start":bool,"confirm_before_quit":bool,"saved":{"tabs":[{"title","url"}],"count":N}}` |
+| `/api/session` | POST | `{"action":"save"}` snapshots live engine tabs (no `about:blank`) → `{"ok":true,"saved":N,"tabs":[...]}`; `{"action":"restore"}` opens every saved URL as engine tabs → `{"ok":true,"restored":[{"context","title","url"}],"failed":[{"url","error"}],"count":N}` (failed entries stay in `session.json`; `ok:false` + `error` if any fail); `{"action":"clear"}` clears the snapshot |
+| `/api/suspend` | GET | `{"ok":true,"count":N_workspaces,"workspaces":[{"workspace","count","tabs":[{"title","url"}]}]}` |
+| `/api/suspend` | POST | `{"action":"suspend","workspace":"work","contexts":["ctx-1"]}` snapshots matching live tabs, closes those engine tabs, merges into the workspace list deduped by URL, saves → `{"ok","workspace","count","suspended":[{"title","url"}],"failed":[{"context","error"}]}` (`ok:false` + `error` if any close failed; successful closes stay suspended); `{"action":"resume","workspace":"work"}` reopens saved URLs via `engine.create_tab`, removes reopened entries, keeps failed ones → `{"ok","workspace","count","restored":[{"context","title","url"}],"failed":[{"url","error"}]}` |
+| `/api/file-picker` | GET | `{"ok":true,"count":N,"dialogs":[{"id":"fd-1","context":"ctx-1","multiple":false}]}` for pending BiDi `input.fileDialogOpened` dialogs; element ref stays server-side |
+| `/api/file-picker` | POST | `{"action":"accept","id":"fd-1","files":["C:\\path\\a.txt"]}` calls BiDi `input.setFiles`, removes pending on success → `{"ok":true,"accepted":true,"id","context","files":[...]}`; `{"action":"dismiss","id":"fd-1"}` removes pending locally → `{"ok":true,"dismissed":true,"id"}`; unknown id → `ok:false` |
+| `/api/permission` | GET | `{"ok":true,"count":N,"rules":[{"origin","permission","state":"granted"\|"denied"}]}` (prompt rules are not stored) |
+| `/api/permission` | POST | `{"action":"set","origin":"https://example.com","permission":"geolocation","state":"granted"\|"denied"\|"prompt"}` calls BiDi `permissions.setPermission` (`descriptor:{name:permission}`), persists granted/denied in `permissions.json`, removes the rule for `prompt` → `{"ok":true,"rule":{"origin","permission","state"}}`; engine/descriptor/origin failure → `{"ok":false,"error":"..."}` with local store unchanged |
 
 Error responses for the bridge endpoints are HTTP 200 with
 `{"ok": false, "error": "..."}`; malformed JSON returns 400. Requests must use
@@ -193,14 +214,37 @@ npm test -- --reporter=line
   Shell shortcuts require the hidden-chrome host window to have focus.
 - `remote_debugging_port` can serve one local engine. A second launch fails
   while that port is in use.
-- Live tabs belong to the headless engine and are not restored across launches.
-  `cross tab ...`, `workspace ...` and `session ...` edit `state.json` /
+- Live engine tabs restore from `session.json` on the next GUI start when
+  `restore_session_on_start` is true and no `--url` is given. Only tabs, titles
+  and URLs are saved (no active-tab selection, scroll position or form state),
+  and `about:blank` tabs are skipped when snapshotting. `cross tab ...`,
+  `workspace ...` and `session ...` CLI commands still edit `state.json` /
   `workspaces.json` bookkeeping only; they do not control live tabs.
+- `confirm_before_quit` is owned by the shell: it can only confirm closes that
+  go through the shell's close button/UI. A direct OS window X close cannot be
+  intercepted for confirmation, but the engine tab snapshot on quit still runs
+  after the host window disappears.
 - Shell workspaces, split layout and added tabs live for the session only.
-  History, bookmarks, downloads and pin/mute flags persist as local JSON via
+  Workspace suspend is driven by the shell, which sends the workspace's live
+  engine context ids to `/api/suspend`; the server has no workspace membership
+  of its own, and a workspace disappears from `suspended.json` once fully
+  resumed.
+- History, bookmarks, downloads and pin/mute flags persist as local JSON via
   the bridge API; downloads are recorded list entries (not engine download
   control), mute is a synced tab flag only, and load progress is the boolean
   `loading` state from BiDi load events (no numeric percentage).
+- Omnibox suggestions come only from local bookmarks/history plus one direct
+  URL or `search_template` tail suggestion; BiDi exposes no browser suggestion
+  service.
+- BiDi exposes no content permission prompt events. `/api/permission` is a
+  rule/decision API (`granted`/`denied`/`prompt`) that sets rules through
+  `permissions.setPermission` and persists granted/denied rules; the shell
+  cannot show a live permission-prompt queue.
+- File picker plumbing only sees file-input dialogs reported by BiDi
+  `input.fileDialogOpened`. Native OS picker windows cannot be captured or
+  displayed in the shell pane, and BiDi has no native cancel, so `dismiss`
+  drops the pending dialog locally. `accept` forwards paths to
+  `input.setFiles`; Firefox enforces file existence and `multiple`.
 - `cross serve` dev mode opens the shell in your default browser, not in the
   hide-chrome host window. Its page rendering has the same screenshot/input
   limits.
