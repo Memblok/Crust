@@ -1,12 +1,8 @@
 import { test, expect } from '@playwright/test';
-import path from 'path';
-import { pathToFileURL } from 'url';
-
-const SHELL_URL = pathToFileURL(path.resolve(__dirname, '../cross-shell.html')).href;
 
 test.describe('Cross shell', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto(SHELL_URL);
+    await page.goto('file:///C:/Users/LOQ/OpenBot/Agents/agent-085aeeba-81a9-462a-bc66-e3673e0aeaa6/cross-shell.html');
     await page.evaluate(() => localStorage.clear());
   });
 
@@ -255,6 +251,210 @@ test.describe('Cross shell', () => {
     await page.keyboard.press('Control+,');
     await expect(page.locator('#set-vtabs')).not.toBeChecked();
     await expect(page.locator('#set-port')).toHaveValue('9222');
+  });
+});
+
+test.describe('second feature batch', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('file:///C:/Users/LOQ/OpenBot/Agents/agent-085aeeba-81a9-462a-bc66-e3673e0aeaa6/cross-shell.html');
+    await page.evaluate(() => localStorage.clear());
+  });
+
+  test('omnibox suggestions render and selecting one navigates', async ({ page }) => {
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input: any, init?: any) => {
+        if (typeof input === 'string' && input.includes('/api/suggest')) {
+          return new Response(JSON.stringify({ suggestions: [
+            { kind: 'url', title: 'Example', url: 'https://example.com/' },
+            { kind: 'search', title: 'Search the web', url: 'https://search.example.com/?q=ex' },
+          ] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return orig(input, init);
+      };
+    });
+    await page.evaluate(() => (window as any).cross.Feature.suggestFetch('ex'));
+    await page.waitForTimeout(200);
+    await expect(page.locator('#suggest-list .suggest-item')).toHaveCount(2);
+    await expect(page.locator('#suggest-list .suggest-item').first()).toContainText('Example');
+    await page.evaluate(() => {
+      const item = (window as any).document.querySelector('#suggest-list .suggest-item');
+      (window as any).cross.Feature.suggestSelect(item);
+    });
+    await expect(page.locator('#suggest-list')).toHaveAttribute('hidden');
+    await expect(page.locator('.tab.active')).toContainText('example.com');
+  });
+
+  test('empty query hides suggestions', async ({ page }) => {
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input: any) => new Response(JSON.stringify({ suggestions: [] }), { status: 200 });
+    });
+    await page.evaluate(() => (window as any).cross.Feature.suggestFetch('something'));
+    await page.waitForTimeout(200);
+    await expect(page.locator('#suggest-list .suggest-item')).toHaveCount(0);
+    await page.evaluate(() => (window as any).cross.Feature.suggestFetch(''));
+    await page.waitForTimeout(200);
+    await expect(page.locator('#suggest-list')).toHaveAttribute('hidden');
+  });
+
+  function mockFetch(page: any, path: string, body: any, postBodies: string[] = []) {
+    return page.evaluate(({ path, body, postBodies }) => {
+      (window as any)._captured = postBodies;
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input: any, init?: any) => {
+        if (typeof input === 'string' && input.includes(path)) {
+          if (init?.method === 'POST') (window as any)._captured.push(init.body);
+          if (init?.method === 'POST' && path === '/api/session') {
+            const b = JSON.parse(init.body);
+            if (b.action === 'save') return new Response(JSON.stringify({ ok: true }), { status: 200 });
+            if (b.action === 'restore') return new Response(JSON.stringify({ ok: true, count: 2 }), { status: 200 });
+            if (b.action === 'clear') return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }
+          if (init?.method === 'POST' && path === '/api/suspend') {
+            const b = JSON.parse(init.body);
+            if (b.action === 'resume') return new Response(JSON.stringify({ ok: true, count: 1 }), { status: 200 });
+            return new Response(JSON.stringify({ ok: true, count: b.contexts?.length || 0 }), { status: 200 });
+          }
+          if (init?.method === 'POST' && path === '/api/file-picker') {
+            const b = JSON.parse(init.body);
+            if (b.action === 'accept') return new Response(JSON.stringify({ ok: true, accepted: true }), { status: 200 });
+            if (b.action === 'dismiss') return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }
+          if (init?.method === 'POST' && path === '/api/permission') return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return orig(input, init);
+      };
+    }, { path, body, postBodies });
+  }
+
+  test('session panel lists saved tabs and posts save/restore/clear', async ({ page }) => {
+    await mockFetch(page, '/api/session', { ok: true, tabs: [{ url: 'https://a.com', title: 'A' }, { url: 'https://b.com', title: 'B' }] });
+    await page.locator('#btn-feat-session').click();
+    await expect(page.locator('#panel-session')).toHaveClass(/open/);
+    await page.evaluate(() => (window as any).cross.Feature.refreshSession());
+    await expect(page.locator('#ss-list .feature-item')).toHaveCount(2);
+    await expect(page.locator('#ss-empty')).toHaveAttribute('hidden');
+
+    await page.locator('#btn-ss-save').click();
+    await page.waitForTimeout(100);
+    await page.locator('#btn-ss-restore').click();
+    await page.waitForTimeout(100);
+    await page.locator('#btn-ss-clear').click();
+    await page.waitForTimeout(100);
+
+    const bodies = await page.evaluate(() => (window as any)._captured);
+    expect(bodies).toEqual(expect.arrayContaining([
+      JSON.stringify({ action: 'save' }),
+      JSON.stringify({ action: 'restore' }),
+      JSON.stringify({ action: 'clear' }),
+    ]));
+  });
+
+  test('suspend panel lists workspaces and posts suspend/resume', async ({ page }) => {
+    await mockFetch(page, '/api/suspend', { ok: true, workspaces: [{ workspace: 'work', count: 2 }] });
+    await page.locator('#btn-feat-suspend').click();
+    await expect(page.locator('#panel-suspend')).toHaveClass(/open/);
+    await page.evaluate(() => (window as any).cross.Feature.refreshSuspend());
+    await expect(page.locator('#su-list .feature-item')).toHaveCount(1);
+    await expect(page.locator('#su-list .feature-item')).toContainText('work');
+    await page.locator('#btn-su-suspend').click();
+    await page.waitForTimeout(100);
+    const bodies = await page.evaluate(() => (window as any)._captured);
+    expect(bodies.some((b: string) => JSON.parse(b).action === 'suspend')).toBe(true);
+    await page.locator('#su-list [data-ws]').first().click();
+    await page.waitForTimeout(100);
+    const bodies2 = await page.evaluate(() => (window as any)._captured);
+    expect(bodies2.some((b: string) => JSON.parse(b).action === 'resume')).toBe(true);
+  });
+
+  test('file picker panel lists dialogs and posts accept/dismiss', async ({ page }) => {
+    await mockFetch(page, '/api/file-picker', { ok: true, dialogs: [{ id: 'fd-1', context: 'ctx-1', multiple: false }] });
+    await page.locator('#btn-feat-file-picker').click();
+    await expect(page.locator('#panel-file-picker')).toHaveClass(/open/);
+    await page.evaluate(() => (window as any).cross.Feature.refreshFilePicker());
+    await expect(page.locator('#fp-list .feature-item')).toHaveCount(1);
+    await page.locator('.fp-files').first().fill('C:\\path\\file.txt');
+    await page.locator('.fp-accept').first().click();
+    await page.waitForTimeout(100);
+    const bodies = await page.evaluate(() => (window as any)._captured);
+    expect(bodies.some((b: string) => {
+      const p = JSON.parse(b);
+      return p.action === 'accept' && p.id === 'fd-1' && Array.isArray(p.files) && p.files[0] === 'C:\\path\\file.txt';
+    })).toBe(true);
+    await page.locator('.fp-dismiss').first().click();
+    await page.waitForTimeout(100);
+    const bodies2 = await page.evaluate(() => (window as any)._captured);
+    expect(bodies2.some((b: string) => JSON.parse(b).action === 'dismiss')).toBe(true);
+  });
+
+  test('permission panel lists rules and posts set', async ({ page }) => {
+    await mockFetch(page, '/api/permission', { ok: true, rules: [{ origin: 'https://example.com', permission: 'geolocation', state: 'granted' }] });
+    await page.locator('#btn-feat-permission').click();
+    await expect(page.locator('#panel-permission')).toHaveClass(/open/);
+    await page.evaluate(() => (window as any).cross.Feature.refreshPermission());
+    await expect(page.locator('#pr-list .feature-item')).toHaveCount(1);
+    await expect(page.locator('#pr-list .feature-item')).toContainText('geolocation');
+    await page.locator('#pr-origin').fill('https://example.com');
+    await page.locator('#pr-permission').fill('notifications');
+    await page.locator('#pr-state').selectOption('denied');
+    await page.locator('#pr-set').click();
+    await page.waitForTimeout(100);
+    const bodies = await page.evaluate(() => (window as any)._captured);
+    expect(bodies.some((b: string) => {
+      const p = JSON.parse(b);
+      return p.action === 'set' && p.origin === 'https://example.com' && p.permission === 'notifications' && p.state === 'denied';
+    })).toBe(true);
+  });
+
+  test('confirm before quit is off by default: close calls /api/window without a dialog', async ({ page }) => {
+    let closeCalled = false;
+    await page.evaluate(() => {
+      (window as any)._closeCalled = false;
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input: any, init?: any) => {
+        if (typeof input === 'string' && input.includes('/api/window')) {
+          (window as any)._closeCalled = true;
+          return new Response('{}', { status: 200 });
+        }
+        return orig(input, init);
+      };
+    });
+    await page.locator('#btn-win-close').click();
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => (window as any)._closeCalled)).toBe(true);
+  });
+
+  test('confirm before quit on: accepted dialog calls close, dismissed dialog does not', async ({ page }) => {
+    await page.evaluate(() => localStorage.setItem('cross.settings', JSON.stringify({ confirm_before_quit: true })));
+    await page.reload();
+
+    // accepted
+    page.on('dialog', d => d.accept());
+    let closeCalled = false;
+    await page.evaluate(() => {
+      (window as any)._closeCalled = false;
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input: any, init?: any) => {
+        if (typeof input === 'string' && input.includes('/api/window')) {
+          (window as any)._closeCalled = true;
+          return new Response('{}', { status: 200 });
+        }
+        return orig(input, init);
+      };
+    });
+    await page.locator('#btn-win-close').click();
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => (window as any)._closeCalled)).toBe(true);
+
+    // dismissed
+    page.removeAllListeners('dialog');
+    page.on('dialog', d => d.dismiss());
+    await page.evaluate(() => { (window as any)._closeCalled = false; });
+    await page.locator('#btn-win-close').click();
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => (window as any)._closeCalled)).toBe(false);
   });
 });
 

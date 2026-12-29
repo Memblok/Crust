@@ -506,6 +506,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .nav-cluster[hidden] { display: none; }
 .nav-cluster .icon-btn:disabled { opacity: 0.38; cursor: default; pointer-events: none; }
 .url-shell {
+  position: relative;
   flex: 1;
   min-width: 0;
   height: var(--shell-urlbar-height);
@@ -535,6 +536,26 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 #urlbar:focus-visible { outline: none; }
 #urlbar::placeholder { color: var(--color-text-muted); opacity: 1; }
+#suggest-list {
+  position: absolute;
+  top: 100%;
+  left: 0; right: 0;
+  margin-top: 4px;
+  border: 1px solid var(--color-border-hairline);
+  border-radius: var(--shell-control-radius);
+  background: var(--color-dialog);
+  box-shadow: var(--shadow-overlay);
+  max-height: 220px;
+  overflow: auto;
+  z-index: 45;
+  font-size: 12px;
+}
+.suggest-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  cursor: pointer; color: var(--color-text-primary);
+}
+.suggest-item:hover { background: var(--color-hover-bg); }
+.suggest-item[aria-selected="true"] { background: var(--color-accent-soft); color: var(--color-accent); }
 .url-key { background: transparent; }
 
 .btn-toolbar {
@@ -569,6 +590,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .window-btn { width: 30px; height: 30px; border-radius: var(--z-radius-sm); }
 .window-btn.window-close:hover { background: #c42b1c; border-color: #c42b1c; color: #ffffff; }
 .window-btn.window-close:active { background: #a02316; }
+
+.status-loading { gap: 6px; }
+#btn-stop { color: var(--color-danger); }
+#btn-stop:hover { background: var(--color-danger); color: var(--color-text-primary); }
 
 #page { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; background: var(--color-surface); }
 
@@ -1179,7 +1204,64 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
 @keyframes tab-exit {
   from { opacity: 1; transform: scale(1); }
   to   { opacity: 0; transform: scale(0.92) translateY(-6px); }
-}
+
+/* ---- Feature-batch UI: tab pin/mute/duplicate controls ---- */
+.tab { position: relative; }
+.tab-controls { display: flex; gap: 2px; opacity: 0; transition: opacity var(--dur-fast) var(--ease); justify-content: flex-end; }
+.tab:hover .tab-controls,
+.tab.active .tab-controls,
+.tab:focus-within .tab-controls { opacity: 1; }
+.tab-ctrl { width: 20px; height: 20px; border: none; background: transparent; color: var(--color-text-muted); cursor: pointer; border-radius: var(--z-radius-xs); font-size: 11px; display: grid; place-items: center; }
+.tab-ctrl:hover { background: var(--color-hover-bg); color: var(--color-text-primary); }
+.tab-ctrl[aria-pressed="true"] { color: var(--color-accent); }
+.tab-pin-dot { position: absolute; right: 26px; top: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-accent); box-shadow: 0 0 0 1px var(--color-surface); pointer-events: none; }
+
+/* ---- Loading state ---- */
+.tab.loading .tab-title { color: var(--color-text-muted); }
+.tab.loading::after { content: ""; position: absolute; inset: 0; border-radius: var(--z-radius-control); background: color-mix(in srgb, var(--color-accent) 12%, transparent); pointer-events: none; animation: tab-loading 1.2s linear infinite; }
+@keyframes tab-loading { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* ---- Feature panels (slide-in drawers) ---- */
+#feature-panels { position: fixed; inset: 0; z-index: 60; pointer-events: none; }
+#feature-panels > section { position: absolute; top: 0; bottom: 0; width: 340px; background: var(--color-dialog); pointer-events: auto; display: flex; flex-direction: column; transform: translateX(-100%); transition: transform var(--dur-base) var(--ease); box-shadow: var(--shadow-overlay); border-right: 1px solid var(--color-border-hairline); }
+#feature-panels > section.right { left: auto; right: 0; transform: translateX(100%); }
+#feature-panels > section.open { transform: translateX(0); }
+.feature-header { height: var(--shell-toolbar-height); padding: 0 16px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--color-border-hairline); flex-shrink: 0; background: var(--color-surface); }
+.feature-close { width: 20px; height: 20px; border: none; background: transparent; color: var(--color-text-muted); cursor: pointer; border-radius: var(--z-radius-xs); font-size: 11px; display: grid; place-items: center; margin-left: auto; }
+.feature-close:hover { background: var(--color-hover-bg); color: var(--color-text-primary); }
+.feature-title { font-size: 13px; font-weight: 600; color: var(--color-text-primary); letter-spacing: -0.02em; }
+.feature-sub { font-size: 11px; color: var(--color-text-muted); margin-left: 6px; white-space: nowrap; }
+.feature-body { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.feature-empty { color: var(--color-text-muted); font-size: 12px; text-align: center; padding-top: 40px; }
+.feature-list { display: flex; flex-direction: column; gap: 8px; }
+.feature-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--color-border-hairline); border-radius: var(--shell-control-radius); background: var(--color-surface); }
+.feature-item.selected { border-color: var(--color-accent-line); background: var(--color-accent-soft); }
+.feature-item .item-icon { width: 28px; height: 28px; border-radius: var(--z-radius-xs); background: var(--color-surface-raised); display: grid; place-items: center; font-size: 12px; color: var(--color-text-secondary); flex-shrink: 0; }
+.feature-item .item-info { flex: 1; min-width: 0; }
+.feature-item .item-url { font-size: 12px; font-weight: 500; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feature-item .item-title { font-size: 11px; color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feature-item .item-meta { font-size: 10px; font-family: var(--font-mono); color: var(--color-text-muted); margin-left: auto; white-space: nowrap; }
+.feature-item .item-actions { display: flex; gap: 4px; margin-left: 8px; flex-shrink: 0; }
+.feature-item .item-del { width: 20px; height: 20px; border: none; background: transparent; color: var(--color-text-muted); cursor: pointer; border-radius: var(--z-radius-xs); font-size: 11px; display: grid; place-items: center; }
+.feature-item .item-del:hover { background: var(--color-error); color: var(--color-text-primary); }
+.feature-bar { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--color-border-hairline); flex-shrink: 0; padding: 10px 16px; background: var(--color-surface); }
+.feature-input { flex: 1; min-width: 0; height: var(--shell-field-height); padding: 0 12px; border: 1px solid var(--color-border-hairline); border-radius: var(--shell-control-radius); background: var(--color-field); color: var(--color-text-primary); font-size: 13px; }
+.feature-input:focus { border-color: var(--color-accent); outline: none; }
+.feature-btn { height: var(--shell-field-height); padding: 0 14px; border: 1px solid var(--color-border-hairline); border-radius: var(--shell-control-radius); background: var(--color-surface); color: var(--color-text-primary); font-size: 13px; cursor: pointer; white-space: nowrap; }
+.feature-btn:hover { background: var(--color-hover-bg); border-color: var(--color-border-strong); }
+.feature-btn.primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-ink); }
+.feature-btn.primary:hover { background: color-mix(in srgb, var(--color-accent) 85%, var(--color-surface)); }
+.feature-btn:disabled { opacity: 0.4; cursor: default; pointer-events: none; }
+.feature-chip { font-size: 10px; font-family: var(--font-mono); color: var(--color-text-muted); border: 1px solid var(--color-border-hairline); border-radius: var(--z-radius-xs); padding: 2px 6px; white-space: nowrap; }
+.feature-chip.ok { color: var(--color-success); border-color: color-mix(in srgb, var(--color-success) 40%, transparent); }
+.feature-chip.err { color: var(--color-danger); border-color: color-mix(in srgb, var(--color-danger) 40%, transparent); }
+
+/* ---- Find bar ---- */
+#find-bar { position: fixed; top: var(--shell-toolbar-height); left: 50%; transform: translate(-50%, -100%); z-index: 70; display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--color-border-hairline); border-radius: 0 0 var(--shell-panel-radius) var(--shell-panel-radius); background: var(--color-dialog); box-shadow: var(--shadow-overlay); transition: transform var(--dur-base) var(--ease); pointer-events: auto; }
+#find-bar.open { transform: translate(-50%, 0); }
+#find-bar input#find-query { height: 34px; padding: 0 12px; border: 1px solid var(--color-border-hairline); border-radius: var(--z-radius-sm); background: var(--color-field); color: var(--color-text-primary); font-size: 13px; width: 260px; }
+#find-bar input#find-query:focus { border-color: var(--color-accent); outline: none; }
+.find-count { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-muted); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -1300,11 +1382,22 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
         </span>
         <input type="text" id="urlbar" placeholder="Search or enter address" aria-label="Address bar" autocomplete="off" spellcheck="false">
         <kbd class="keycap url-key" aria-hidden="true">Ctrl L</kbd>
+        <div id="suggest-list" class="suggest-list" hidden role="listbox" aria-label="Suggestions"></div>
       </div>
       <button class="btn-toolbar" id="btn-split" type="button" aria-label="Toggle split view" aria-pressed="false" title="Split view (Ctrl+\)">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
         <span>Split</span>
       </button>
+      <div class="feature-toolbar" role="group" aria-label="Features">
+        <button class="icon-btn" id="btn-feat-hist" type="button" aria-label="History" title="History">🕓</button>
+        <button class="icon-btn" id="btn-feat-bm" type="button" aria-label="Bookmarks" title="Bookmarks">🔖</button>
+        <button class="icon-btn" id="btn-feat-dl" type="button" aria-label="Downloads" title="Downloads">⬇</button>
+        <button class="icon-btn" id="btn-find" type="button" aria-label="Find in page" title="Find in page (Ctrl+F)">🔍</button>
+        <button class="icon-btn" id="btn-feat-session" type="button" aria-label="Session" title="Session">💾</button>
+        <button class="icon-btn" id="btn-feat-suspend" type="button" aria-label="Suspended workspaces" title="Suspended workspaces">⏸</button>
+        <button class="icon-btn" id="btn-feat-file-picker" type="button" aria-label="File picker" title="File picker">📎</button>
+        <button class="icon-btn" id="btn-feat-permission" type="button" aria-label="Permission rules" title="Permission rules">🔐</button>
+      </div>
       <div class="window-controls" role="group" aria-label="Window controls">
         <button class="icon-btn window-btn" id="btn-win-min" type="button" aria-label="Minimize window" title="Minimize">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
@@ -1364,6 +1457,11 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
         <span class="live-dot" data-live-dot aria-hidden="true"></span>
         <span id="status-text">Ready</span>
       </span>
+      <span class="status-group status-loading" hidden>
+        <span class="live-dot" data-live-dot aria-hidden="true"></span>
+        <span id="status-loading">Loading…</span>
+        <button class="icon-btn" id="btn-stop" type="button" aria-label="Stop loading" title="Stop">■</button>
+      </span>
       <span class="status-group status-context">
         <span id="status-workspace">Default</span>
         <span class="status-sep" aria-hidden="true">/</span>
@@ -1374,6 +1472,128 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
         <span class="hint"><kbd class="keycap">Ctrl L</kbd>Address</span>
       </span>
     </footer>
+  </div>
+
+  <div id="feature-panels" aria-hidden="true">
+    <!-- History panel -->
+    <section id="panel-history" aria-label="History">
+      <div class="feature-header">
+        <span class="feature-title">History</span>
+        <button class="feature-close" id="btn-hist-close" type="button" aria-label="Close history">✕</button>
+      </div>
+      <div class="feature-body">
+        <div class="feature-bar">
+          <input type="text" id="hist-query" class="feature-input" placeholder="Search history…">
+          <button class="feature-btn" id="btn-hist-clear" type="button">Clear all</button>
+        </div>
+        <div id="hist-list" class="feature-list"></div>
+        <div id="hist-empty" class="feature-empty" hidden>No history yet.</div>
+      </div>
+    </section>
+
+    <!-- Bookmarks panel -->
+    <section id="panel-bookmarks" aria-label="Bookmarks">
+      <div class="feature-header">
+        <span class="feature-title">Bookmarks</span>
+        <button class="feature-close" id="btn-bm-close" type="button" aria-label="Close bookmarks">✕</button>
+      </div>
+      <div class="feature-body">
+        <div class="feature-bar">
+          <input type="text" id="bm-url" class="feature-input" placeholder="https://example.com">
+          <input type="text" id="bm-title" class="feature-input" placeholder="Title (optional)">
+          <button class="feature-btn primary" id="btn-bm-add" type="button">Add</button>
+        </div>
+        <div id="bm-list" class="feature-list"></div>
+        <div id="bm-empty" class="feature-empty" hidden>No bookmarks yet.</div>
+      </div>
+    </section>
+
+    <!-- Downloads panel -->
+    <section id="panel-downloads" aria-label="Downloads">
+      <div class="feature-header">
+        <span class="feature-title">Downloads</span>
+        <button class="feature-close" id="btn-dl-close" type="button" aria-label="Close downloads">✕</button>
+      </div>
+      <div class="feature-body">
+        <div id="dl-list" class="feature-list"></div>
+        <div id="dl-empty" class="feature-empty" hidden>No downloads yet.</div>
+      </div>
+    </section>
+
+    <!-- Session panel -->
+    <section id="panel-session" aria-label="Session">
+      <div class="feature-header">
+        <span class="feature-title">Session</span>
+        <button class="feature-close" id="btn-ss-close" type="button" aria-label="Close session">✕</button>
+      </div>
+      <div class="feature-body">
+        <div class="feature-bar">
+          <button class="feature-btn primary" id="btn-ss-save" type="button">Save now</button>
+          <button class="feature-btn" id="btn-ss-restore" type="button">Restore</button>
+          <button class="feature-btn" id="btn-ss-clear" type="button">Clear</button>
+        </div>
+        <div id="ss-list" class="feature-list"></div>
+        <div id="ss-empty" class="feature-empty" hidden>No saved session yet.</div>
+      </div>
+    </section>
+
+    <!-- Suspend panel -->
+    <section id="panel-suspend" aria-label="Suspended workspaces">
+      <div class="feature-header">
+        <span class="feature-title">Suspended</span>
+        <button class="feature-close" id="btn-su-close" type="button" aria-label="Close suspended">✕</button>
+      </div>
+      <div class="feature-body">
+        <div class="feature-bar">
+          <button class="feature-btn primary" id="btn-su-suspend" type="button">Suspend active workspace</button>
+        </div>
+        <div id="su-list" class="feature-list"></div>
+        <div id="su-empty" class="feature-empty" hidden>No suspended workspaces yet.</div>
+      </div>
+    </section>
+
+    <!-- File picker panel -->
+    <section id="panel-file-picker" aria-label="File picker dialogs">
+      <div class="feature-header">
+        <span class="feature-title">File picker</span>
+        <button class="feature-close" id="btn-fp-close" type="button" aria-label="Close file picker">✕</button>
+      </div>
+      <div class="feature-body">
+        <div id="fp-list" class="feature-list"></div>
+        <div id="fp-empty" class="feature-empty" hidden>No pending file dialogs.</div>
+      </div>
+    </section>
+
+    <!-- Permission panel -->
+    <section id="panel-permission" aria-label="Permission rules">
+      <div class="feature-header">
+        <span class="feature-title">Permissions</span>
+        <button class="feature-close" id="btn-pr-close" type="button" aria-label="Close permissions">✕</button>
+      </div>
+      <div class="feature-body">
+        <div class="feature-bar">
+          <input type="text" id="pr-origin" class="feature-input" placeholder="https://example.com">
+          <input type="text" id="pr-permission" class="feature-input" placeholder="geolocation">
+          <select id="pr-state" class="feature-input">
+            <option value="granted">granted</option>
+            <option value="denied">denied</option>
+            <option value="prompt">prompt</option>
+          </select>
+          <button class="feature-btn primary" id="pr-set" type="button">Set</button>
+        </div>
+        <div id="pr-list" class="feature-list"></div>
+        <div id="pr-empty" class="feature-empty" hidden>No permission rules yet.</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Find bar -->
+  <div id="find-bar" aria-label="Find in page">
+    <button class="feature-close" id="btn-find-close" type="button" aria-label="Close find">✕</button>
+    <input type="text" id="find-query" placeholder="Find on page…" aria-label="Find in page">
+    <span id="find-count" class="find-count" hidden></span>
+    <button class="feature-btn" id="btn-find-back" type="button" aria-label="Find previous">↑</button>
+    <button class="feature-btn" id="btn-find-fwd" type="button" aria-label="Find next">↓</button>
   </div>
 
   <div id="toast" role="status" aria-live="polite">Tab opened</div>
@@ -1640,7 +1860,29 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     close.setAttribute('aria-label', 'Close tab');
     close.innerHTML = CLOSE_SVG;
 
-    tab.append(fav, label, close);
+    const controls = document.createElement('div');
+    controls.className = 'tab-controls';
+    const pinBtn = document.createElement('button');
+    pinBtn.className = 'tab-ctrl';
+    pinBtn.type = 'button';
+    pinBtn.setAttribute('aria-label', 'Pin tab');
+    pinBtn.title = 'Pin tab';
+    pinBtn.textContent = '📌';
+    const muteBtn = document.createElement('button');
+    muteBtn.className = 'tab-ctrl';
+    muteBtn.type = 'button';
+    muteBtn.setAttribute('aria-label', 'Mute tab');
+    muteBtn.title = 'Mute tab';
+    muteBtn.textContent = '🔇';
+    const dupBtn = document.createElement('button');
+    dupBtn.className = 'tab-ctrl';
+    dupBtn.type = 'button';
+    dupBtn.setAttribute('aria-label', 'Duplicate tab');
+    dupBtn.title = 'Duplicate tab';
+    dupBtn.textContent = '📋';
+    controls.append(pinBtn, muteBtn, dupBtn);
+
+    tab.append(fav, label, controls, close);
     return tab;
   }
 
@@ -1809,6 +2051,23 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
       tab.querySelector('.tab-close').addEventListener('click', (e) => {
         e.stopPropagation();
         this.close(tab);
+      });
+      const ctx = tab.dataset.engineContext;
+      tab.querySelectorAll('.tab-ctrl').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          const label = btn.getAttribute('aria-label') || '';
+          if (label === 'Pin tab') {
+            const pinned = !tab.classList.contains('pinned');
+            Feature.tabPin(ctx || tab.dataset.tab, pinned);
+          } else if (label === 'Mute tab') {
+            const muted = !tab.classList.contains('muted');
+            Feature.tabMute(ctx || tab.dataset.tab, muted);
+          } else if (label === 'Duplicate tab') {
+            Feature.tabDuplicate(ctx || tab.dataset.tab);
+          }
+        });
       });
       tab.addEventListener('keydown', (e) => {
         if (e.target !== tab) return;
@@ -2622,6 +2881,18 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
       if (shot) shot.hidden = false;
     },
 
+    setPaneLoading(pane, loading) {
+      const shot = pane.querySelector('img.engine-shot');
+      if (shot) shot.hidden = loading;
+      const status = pane.querySelector('.pane-status');
+      if (loading) {
+        if (!status) this.setPaneStatus(pane, 'Loading…');
+        else { status.textContent = 'Loading…'; status.hidden = false; }
+      } else if (status && status.textContent === 'Loading…') {
+        status.hidden = true;
+      }
+    },
+
     refreshViews() {
       if (!this.mode || document.hidden) return;
       $$('#split-root .pane').forEach(pane => {
@@ -2635,6 +2906,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
         const w = Math.round(rect.width);
         const h = Math.round(rect.height);
         pane.dataset.viewBusy = '1';
+        Feature.setLoading(true);
         fetch(`/api/view?context=${encodeURIComponent(ctx)}&w=${w}&h=${h}`)
           .then(r => r.json())
           .then(res => {
@@ -2655,9 +2927,11 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
             Engine.hidePaneStatus(pane);
             const tab = Tabs.all().find(t => t.dataset.engineContext === ctx);
             if (tab) setTabAddress(tab, res.url || '', res.title || '');
+            Feature.setLoading(!!res.loading);
           })
           .catch(() => {
             pane.dataset.viewBusy = '0';
+            Feature.setLoading(false);
             if (pane.isConnected && pane.dataset.engineContext === ctx) {
               Engine.setPaneStatus(pane, 'Engine offline. Check the Gecko engine.');
             }
@@ -3247,6 +3521,435 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     },
   };
 
+  // ---- Feature-batch UI: history, bookmarks, downloads, find, stop, tab controls ----
+  const Feature = {
+    panels: $('#feature-panels'),
+    open: null, // 'history'|'bookmarks'|'downloads'
+    loading: false,
+
+    setLoading(loading) {
+      this.loading = Boolean(loading);
+      const group = $('.status-loading');
+      if (!group) return;
+      group.hidden = !this.loading;
+    },
+
+    openPanel(name) {
+      this.closePanel();
+      const panel = $('#panel-' + name);
+      if (!panel) return;
+      this.open = name;
+      this.panels.hidden = false;
+      this.panels.setAttribute('aria-hidden', 'false');
+      panel.classList.add('open');
+      this.refresh(name);
+    },
+
+    closePanel() {
+      if (!this.open) return;
+      $('#panel-' + this.open).classList.remove('open');
+      this.panels.setAttribute('aria-hidden', 'true');
+      this.panels.hidden = true;
+      this.open = null;
+    },
+
+    // ---- API helpers ----
+    api(path, init) {
+      return fetch(path, {
+        method: init && init.method ? init.method : 'GET',
+        headers: { 'Content-Type': 'application/json', ...(init && init.headers ? init.headers : {}) },
+        body: init && init.body ? JSON.stringify(init.body) : undefined,
+      }).then(r => r.json());
+    },
+
+    // ---- History ----
+    refreshHistory() {
+      this.api('/api/history?limit=200').then(res => {
+        const list = $('#hist-list');
+        const empty = $('#hist-empty');
+        if (!res.ok || !res.entries) { list.hidden = true; empty.hidden = false; empty.textContent = 'History unavailable.'; return; }
+        const entries = res.entries || [];
+        list.replaceChildren();
+        entries.forEach(e => {
+          const item = document.createElement('div');
+          item.className = 'feature-item';
+          const ago = this.relativeTime(e.visited_at);
+          item.innerHTML =
+            '<div class="item-icon">🕓</div>' +
+            '<div class="item-info">' +
+            '<div class="item-url">' + this.escapeHtml(e.url) + '</div>' +
+            '<div class="item-title">' + this.escapeHtml(e.title || e.url) + '</div>' +
+            '</div>' +
+            '<div class="item-meta">' + ago + '</div>' +
+            '<button class="item-del" type="button" aria-label="Remove history entry" data-id="' + e.id + '">✕</button>';
+          list.appendChild(item);
+        });
+        list.hidden = !entries.length;
+        empty.hidden = entries.length;
+      });
+    },
+
+    relativeTime(epochSecs) {
+      const sec = Math.floor((Date.now() / 1000) - (epochSecs || 0));
+      if (sec < 60) return 'just now';
+      const min = Math.floor(sec / 60);
+      if (min < 60) return min + ' min ago';
+      const h = Math.floor(min / 60);
+      if (h < 24) return h + ' h ago';
+      return Math.floor(h / 24) + ' d ago';
+    },
+
+    escapeHtml(s) {
+      const d = document.createElement('div');
+      d.textContent = s === null || s === undefined ? '' : String(s);
+      return d.innerHTML;
+    },
+
+    // ---- Bookmarks ----
+    refreshBookmarks() {
+      this.api('/api/bookmarks').then(res => {
+        const list = $('#bm-list');
+        const empty = $('#bm-empty');
+        if (!res.ok || !res.bookmarks) { list.hidden = true; empty.hidden = false; empty.textContent = 'Bookmarks unavailable.'; return; }
+        const bms = res.bookmarks || [];
+        list.replaceChildren();
+        bms.forEach(b => {
+          const item = document.createElement('div');
+          item.className = 'feature-item';
+          item.innerHTML =
+            '<div class="item-icon">🔖</div>' +
+            '<div class="item-info">' +
+            '<div class="item-url">' + this.escapeHtml(b.url) + '</div>' +
+            '<div class="item-title">' + this.escapeHtml(b.title || b.url) + (b.folder ? ' · ' + b.folder : '') + '</div>' +
+            '</div>' +
+            '<button class="item-del" type="button" aria-label="Remove bookmark" data-id="' + b.id + '">✕</button>';
+          list.appendChild(item);
+        });
+        list.hidden = !bms.length;
+        empty.hidden = bms.length;
+      });
+    },
+
+    bmAdd() {
+      const url = $('#bm-url').value.trim();
+      const title = $('#bm-title').value.trim() || undefined;
+      if (!url) { toast('Enter a URL'); return; }
+      this.api('/api/bookmarks', { method: 'POST', body: { action: 'add', url, title } }).then(res => {
+        if (!res.ok) { toast('Add failed: ' + (res.error || 'error')); return; }
+        $('#bm-url').value = ''; $('#bm-title').value = '';
+        this.refreshBookmarks();
+        toast('Bookmark added');
+      });
+    },
+
+    bmRemove(id) {
+      this.api('/api/bookmarks', { method: 'POST', body: { action: 'remove', id } }).then(res => {
+        if (!res.ok) { toast('Remove failed: ' + (res.error || 'error')); return; }
+        this.refreshBookmarks();
+        toast('Bookmark removed');
+      });
+    },
+
+    // ---- Downloads ----
+    refreshDownloads() {
+      this.api('/api/downloads').then(res => {
+        const list = $('#dl-list');
+        const empty = $('#dl-empty');
+        if (!res.ok || !res.downloads) { list.hidden = true; empty.hidden = false; empty.textContent = 'Downloads unavailable.'; return; }
+        const dls = res.downloads || [];
+        list.replaceChildren();
+        dls.forEach(d => {
+          const item = document.createElement('div');
+          item.className = 'feature-item';
+          const pct = d.total_bytes ? Math.round((d.received_bytes || 0) / d.total_bytes * 100) + '%' : '';
+          item.innerHTML =
+            '<div class="item-icon">⬇</div>' +
+            '<div class="item-info">' +
+            '<div class="item-url">' + this.escapeHtml(d.url) + '</div>' +
+            '<div class="item-title">' + this.escapeHtml(d.filename || 'download') + ' <span class="feature-chip ' + (d.status === 'completed' ? 'ok' : '') + '">' + d.status + (pct ? ' ' + pct : '') + '</span></div>' +
+            '</div>' +
+            '<button class="item-del" type="button" aria-label="Remove download" data-id="' + d.id + '">✕</button>';
+          list.appendChild(item);
+        });
+        list.hidden = !dls.length;
+        empty.hidden = dls.length;
+      });
+    },
+
+    // ---- Find ----
+    findOpen() {
+      const bar = $('#find-bar');
+      bar.classList.add('open');
+      $('#find-query').focus();
+    },
+    findClose() {
+      $('#find-bar').classList.remove('open');
+      this.findClear();
+    },
+    findQuery(query, opts = {}) {
+      const ctx = this.activeContext();
+      if (!ctx) return;
+      this.api('/api/find', { method: 'POST', body: { context: ctx, query, ...opts } }).then(res => {
+        $('#find-count').hidden = false;
+        if (!res.ok) { $('#find-count').textContent = 'Error: ' + (res.error || 'find failed'); return; }
+        $('#find-count').textContent = res.found ? '1 match' : 'No matches';
+      });
+    },
+    findClear() {
+      const ctx = this.activeContext();
+      if (!ctx) return;
+      this.api('/api/find', { method: 'POST', body: { context: ctx, query: '' } });
+      $('#find-count').hidden = true;
+    },
+    activeContext() {
+      const tab = Tabs.active();
+      return tab ? (tab.dataset.engineContext || '') : '';
+    },
+
+    // ---- Stop ----
+    stop() {
+      const ctx = this.activeContext();
+      if (!ctx) { toast('No page to stop'); return; }
+      this.api('/api/stop', { method: 'POST', body: { context: ctx } }).then(res => {
+        if (!res.ok) { toast('Stop failed: ' + (res.error || 'error')); return; }
+        toast('Stopped');
+      });
+    },
+
+    // ---- Tab pin / mute / duplicate ----
+    tabPin(context, pinned) {
+      this.api('/api/pin', { method: 'POST', body: { context, pinned } }).then(res => {
+        if (!res.ok) { toast('Pin failed: ' + (res.error || 'error')); return; }
+        const tab = Tabs.all().find(t => t.dataset.engineContext === context);
+        if (tab) this.setTabPinUI(tab, res.pinned);
+      });
+    },
+    tabMute(context, muted) {
+      this.api('/api/mute', { method: 'POST', body: { context, muted } }).then(res => {
+        if (!res.ok) { toast('Mute failed: ' + (res.error || 'error')); return; }
+        const tab = Tabs.all().find(t => t.dataset.engineContext === context);
+        if (tab) this.setTabMuteUI(tab, res.muted);
+      });
+    },
+    tabDuplicate(context) {
+      this.api('/api/duplicate', { method: 'POST', body: { context } }).then(res => {
+        if (!res.ok) { toast('Duplicate failed: ' + (res.error || 'error')); return; }
+        toast('Tab duplicated');
+        Engine.syncTabs();
+      });
+    },
+    setTabPinUI(tab, pinned) {
+      tab.classList.toggle('pinned', pinned);
+      const dot = tab.querySelector('.tab-pin-dot');
+      if (pinned && !dot) {
+        const d = document.createElement('span');
+        d.className = 'tab-pin-dot';
+        tab.appendChild(d);
+      } else if (!pinned && dot) dot.remove();
+    },
+    setTabMuteUI(tab, muted) {
+      tab.classList.toggle('muted', muted);
+    },
+
+    // ---- Suggest (omnibox) ----
+    suggestFetch(q) {
+      clearTimeout(this.suggestTimer);
+      this.suggestTimer = setTimeout(() => {
+        const list = $('#suggest-list');
+        if (!q.trim()) { list.hidden = true; list.replaceChildren(); return; }
+        this.api('/api/suggest?q=' + encodeURIComponent(q)).then(res => {
+          const items = (res && res.suggestions) || [];
+          list.replaceChildren();
+          items.forEach((it, i) => {
+            const div = document.createElement('div');
+            div.className = 'suggest-item';
+            div.role = 'option';
+            div.dataset.url = it.url;
+            div.textContent = it.title || it.url;
+            if (i === 0) div.setAttribute('aria-selected', 'true');
+            list.appendChild(div);
+          });
+          list.hidden = !items.length;
+        });
+      }, 120);
+    },
+    suggestClose() {
+      const list = $('#suggest-list');
+      list.hidden = true; list.replaceChildren();
+    },
+    suggestSelect(div) {
+      const url = div && div.dataset.url;
+      if (!url) return;
+      this.suggestClose();
+      navigateTo(url);
+    },
+
+    // ---- Session (GET/POST /api/session) ----
+    refreshSession() {
+      this.api('/api/session').then(res => {
+        const list = $('#ss-list'); const empty = $('#ss-empty');
+        if (!res.ok || !res.tabs) { list.hidden = true; empty.hidden = false; empty.textContent = 'Session unavailable.'; return; }
+        list.replaceChildren();
+        (res.tabs || []).forEach(t => {
+          const item = document.createElement('div');
+          item.className = 'feature-item';
+          item.innerHTML = '<div class="item-icon">🏷</div>' +
+            '<div class="item-info">' +
+            '<div class="item-url">' + this.escapeHtml(t.url) + '</div>' +
+            '<div class="item-title">' + this.escapeHtml(t.title || t.url) + '</div>' +
+            '</div>';
+          list.appendChild(item);
+        });
+        list.hidden = !res.tabs.length;
+        empty.hidden = res.tabs.length;
+      });
+    },
+    sessionSave() {
+      this.api('/api/session', { method: 'POST', body: { action: 'save' } }).then(res => {
+        if (!res.ok) { toast('Save failed: ' + (res.error || 'error')); return; }
+        this.refreshSession(); toast('Session saved');
+      });
+    },
+    sessionRestore() {
+      this.api('/api/session', { method: 'POST', body: { action: 'restore' } }).then(res => {
+        if (!res.ok) { toast('Restore failed: ' + (res.error || 'error')); return; }
+        toast('Session restored (' + (res.count || 0) + ')');
+        Engine.syncTabs();
+      });
+    },
+    sessionClear() {
+      this.api('/api/session', { method: 'POST', body: { action: 'clear' } }).then(res => {
+        if (!res.ok) { toast('Clear failed: ' + (res.error || 'error')); return; }
+        this.refreshSession(); toast('Session cleared');
+      });
+    },
+
+    // ---- Suspend (GET/POST /api/suspend) ----
+    refreshSuspend() {
+      this.api('/api/suspend').then(res => {
+        const list = $('#su-list'); const empty = $('#su-empty');
+        if (!res.ok || !res.workspaces) { list.hidden = true; empty.hidden = false; empty.textContent = 'Suspend unavailable.'; return; }
+        list.replaceChildren();
+        (res.workspaces || []).forEach(w => {
+          const item = document.createElement('div');
+          item.className = 'feature-item';
+          item.dataset.workspace = w.workspace;
+          item.innerHTML = '<div class="item-icon">⏸</div>' +
+            '<div class="item-info">' +
+            '<div class="item-url">' + this.escapeHtml(w.workspace) + '</div>' +
+            '<div class="item-title">' + (w.count || 0) + ' suspended tab' + (w.count !== 1 ? 's' : '') + '</div>' +
+            '</div>' +
+            '<button class="item-del" type="button" aria-label="Resume workspace" data-ws="' + this.escapeHtml(w.workspace) + '">Resume</button>';
+          list.appendChild(item);
+        });
+        list.hidden = !res.workspaces.length;
+        empty.hidden = res.workspaces.length;
+      });
+    },
+    suspendWorkspace() {
+      const ws = Spaces.active;
+      const tabs = Tabs.visible().filter(t => t.dataset.workspace === ws);
+      const contexts = tabs.map(t => t.dataset.engineContext || t.dataset.tab);
+      this.api('/api/suspend', { method: 'POST', body: { action: 'suspend', workspace: ws, contexts } }).then(res => {
+        if (!res.ok) { toast('Suspend failed: ' + (res.error || 'error')); return; }
+        toast('Suspended ' + contexts.length + ' tab' + (contexts.length !== 1 ? 's' : ''));
+        this.refreshSuspend();
+      });
+    },
+    resumeWorkspace(ws) {
+      this.api('/api/suspend', { method: 'POST', body: { action: 'resume', workspace: ws } }).then(res => {
+        if (!res.ok) { toast('Resume failed: ' + (res.error || 'error')); return; }
+        toast('Resumed ' + (res.count || 0) + ' tab' + (res.count !== 1 ? 's' : ''));
+        this.refreshSuspend(); Engine.syncTabs();
+      });
+    },
+
+    // ---- File picker (GET/POST /api/file-picker) ----
+    refreshFilePicker() {
+      this.api('/api/file-picker').then(res => {
+        const list = $('#fp-list'); const empty = $('#fp-empty');
+        if (!res.ok || !res.dialogs) { list.hidden = true; empty.hidden = false; empty.textContent = 'File picker unavailable.'; return; }
+        list.replaceChildren();
+        (res.dialogs || []).forEach(d => {
+          const item = document.createElement('div');
+          item.className = 'feature-item';
+          item.innerHTML = '<div class="item-icon">📎</div>' +
+            '<div class="item-info">' +
+            '<div class="item-url">File dialog</div>' +
+            '<div class="item-title">context ' + this.escapeHtml(d.context) + ' · ' + (d.multiple ? 'multiple' : 'single') + '</div>' +
+            '</div>' +
+            '<div class="item-actions">' +
+            '<input type="text" class="fp-files" placeholder="C:\\\\path\\\\file" data-id="' + d.id + '">' +
+            '<button class="item-del fp-accept" type="button" data-id="' + d.id + '">Accept</button>' +
+            '<button class="item-del fp-dismiss" type="button" data-id="' + d.id + '">Dismiss</button>' +
+            '</div>';
+          list.appendChild(item);
+        });
+        list.hidden = !res.dialogs.length;
+        empty.hidden = res.dialogs.length;
+      });
+    },
+    filePickerAccept(id) {
+      const input = document.querySelector('.fp-files[data-id="' + id + '"]');
+      const files = input && input.value.trim() ? [input.value.trim()] : [];
+      if (!files[0]) { toast('Enter a file path'); return; }
+      this.api('/api/file-picker', { method: 'POST', body: { action: 'accept', id, files } }).then(res => {
+        if (!res.ok) { toast('Accept failed: ' + (res.error || 'error')); return; }
+        this.refreshFilePicker(); toast('File accepted');
+      });
+    },
+    filePickerDismiss(id) {
+      this.api('/api/file-picker', { method: 'POST', body: { action: 'dismiss', id } }).then(res => {
+        if (!res.ok) { toast('Dismiss failed: ' + (res.error || 'error')); return; }
+        this.refreshFilePicker(); toast('Dialog dismissed');
+      });
+    },
+
+    // ---- Permission (GET/POST /api/permission) ----
+    refreshPermission() {
+      this.api('/api/permission').then(res => {
+        const list = $('#pr-list'); const empty = $('#pr-empty');
+        if (!res.ok || !res.rules) { list.hidden = true; empty.hidden = false; empty.textContent = 'Permission unavailable.'; return; }
+        list.replaceChildren();
+        (res.rules || []).forEach(r => {
+          const chip = r.state === 'granted' ? 'ok' : r.state === 'denied' ? 'err' : '';
+          const item = document.createElement('div');
+          item.className = 'feature-item';
+          item.innerHTML = '<div class="item-icon">🔐</div>' +
+            '<div class="item-info">' +
+            '<div class="item-url">' + this.escapeHtml(r.origin) + '</div>' +
+            '<div class="item-title">' + this.escapeHtml(r.permission) + ' · <span class="feature-chip ' + chip + '">' + r.state + '</span></div>' +
+            '</div>';
+          list.appendChild(item);
+        });
+        list.hidden = !res.rules.length;
+        empty.hidden = res.rules.length;
+      });
+    },
+    permissionSet() {
+      const origin = $('#pr-origin').value.trim();
+      const permission = $('#pr-permission').value.trim();
+      const state = $('#pr-state').value;
+      if (!origin || !permission) { toast('Enter origin and permission'); return; }
+      this.api('/api/permission', { method: 'POST', body: { action: 'set', origin, permission, state } }).then(res => {
+        if (!res.ok) { toast('Set failed: ' + (res.error || 'error')); return; }
+        $('#pr-origin').value = ''; $('#pr-permission').value = '';
+        this.refreshPermission(); toast('Permission updated');
+      });
+    },
+
+    refresh(name) {
+      if (name === 'history') this.refreshHistory();
+      else if (name === 'bookmarks') this.refreshBookmarks();
+      else if (name === 'downloads') this.refreshDownloads();
+      else if (name === 'session') this.refreshSession();
+      else if (name === 'suspend') this.refreshSuspend();
+      else if (name === 'file-picker') this.refreshFilePicker();
+      else if (name === 'permission') this.refreshPermission();
+    },
+
+  };
+
   // ---- Address bar: navigate the active tab's pane ----
   // Idle shows the active tab's address with the scheme trimmed; focus shows
   // the full address and selects it — Zen's shipped browser.urlbar.trimHttps
@@ -3266,6 +3969,19 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     }
   }
 
+  function navigateTo(url) {
+    if (httpMode) { Engine.navigateActive(url); return; }
+    const tab = Tabs.active();
+    if (!tab) { toast('No tab to navigate'); return; }
+    tab.dataset.url = url;
+    const title = tab.querySelector('.tab-title');
+    if (title) title.textContent = url;
+    setFavicon(tab, url);
+    SplitTree.render();
+    syncUrlbar();
+    updateContext();
+  }
+
   urlbar.addEventListener('focus', syncUrlbar);
   urlbar.addEventListener('blur', syncUrlbar);
   urlbar.addEventListener('keydown', (e) => {
@@ -3281,20 +3997,8 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     e.preventDefault();
     const v = urlbar.value.trim();
     if (!v) return;
-    if (httpMode) {
-      urlbar.blur();
-      Engine.navigateActive(v);
-      return;
-    }
-    const tab = Tabs.active();
-    if (!tab) { toast('No tab to navigate'); return; }
-    tab.dataset.url = v;
-    const title = tab.querySelector('.tab-title');
-    if (title) title.textContent = v;
-    setFavicon(tab, v);
-    SplitTree.render();
-    syncUrlbar();
-    updateContext();
+    if (httpMode) urlbar.blur();
+    navigateTo(v);
   });
 
   function runShellCommand(cmd) {
@@ -3354,8 +4058,21 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     localStorage.setItem('cross.simple', String(on));
     toast(on ? 'Simple mode — just the web' : 'Chrome restored');
   }
+  function setting(key) {
+    if (settingsCache && key in settingsCache) return settingsCache[key];
+    try {
+      const s = JSON.parse(localStorage.getItem('cross.settings') || '{}');
+      if (key in s) return s[key];
+    } catch (e) {}
+    return DEFAULTS[key];
+  }
   $('#btn-win-min').addEventListener('click', () => windowAction('minimize'));
-  $('#btn-win-close').addEventListener('click', () => windowAction('close'));
+  $('#btn-win-close').addEventListener('click', () => {
+    if (setting('confirm_before_quit')) {
+      if (!confirm('Quit Cross?')) return;
+    }
+    windowAction('close');
+  });
   $('#btn-back').addEventListener('click', () => engineNav('back'));
   $('#btn-forward').addEventListener('click', () => engineNav('forward'));
   $('#btn-reload').addEventListener('click', () => engineNav('reload'));
@@ -3465,7 +4182,90 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     refreshStatus();
     if (httpMode) setInterval(refreshStatus, 2000);
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(updateStripFade);
-    window.cross = { Spaces, Tabs, SplitTree, Shortcuts, Engine, applyAccent };
+
+    // ---- Feature-batch wiring ----
+    $('#btn-feat-hist').addEventListener('click', () => Feature.openPanel('history'));
+    $('#btn-feat-bm').addEventListener('click', () => Feature.openPanel('bookmarks'));
+    $('#btn-feat-dl').addEventListener('click', () => Feature.openPanel('downloads'));
+    $('#btn-find').addEventListener('click', () => Feature.findOpen());
+    $('#btn-stop').addEventListener('click', () => Feature.stop());
+    $('#btn-hist-close').addEventListener('click', () => Feature.closePanel());
+    $('#btn-bm-close').addEventListener('click', () => Feature.closePanel());
+    $('#btn-dl-close').addEventListener('click', () => Feature.closePanel());
+    $('#btn-find-close').addEventListener('click', () => Feature.findClose());
+    $('#btn-hist-clear').addEventListener('click', () => {
+      Feature.api('/api/history', { method: 'DELETE' }).then(res => {
+        if (!res.ok) { toast('Clear failed: ' + (res.error || 'error')); return; }
+        Feature.refreshHistory();
+        toast('History cleared');
+      });
+    });
+    $('#hist-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.item-del');
+      if (btn) Feature.api('/api/history?id=' + btn.dataset.id, { method: 'DELETE' }).then(() => Feature.refreshHistory());
+    });
+    $('#btn-bm-add').addEventListener('click', () => Feature.bmAdd());
+    $('#bm-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.item-del');
+      if (btn) Feature.bmRemove(btn.dataset.id);
+    });
+    $('#dl-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.item-del');
+      if (btn) {
+        Feature.api('/api/downloads', { method: 'POST', body: { action: 'remove', id: btn.dataset.id } }).then(() => Feature.refreshDownloads());
+      }
+    });
+    const findInput = $('#find-query');
+    findInput.addEventListener('input', (e) => Feature.findQuery(e.target.value));
+    $('#btn-find-back').addEventListener('click', () => Feature.findQuery(findInput.value, { backwards: true }));
+    $('#btn-find-fwd').addEventListener('click', () => Feature.findQuery(findInput.value));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'f' && e.ctrlKey && !e.shiftKey && !e.altKey && document.activeElement !== findInput && document.activeElement !== urlbar && document.activeElement !== $('#cp-input')) {
+        e.preventDefault();
+        Feature.findOpen();
+      }
+      if (e.key === 'Escape') Feature.findClose();
+    });
+
+    // ---- Second feature batch wiring ----
+    $('#btn-feat-session').addEventListener('click', () => Feature.openPanel('session'));
+    $('#btn-feat-suspend').addEventListener('click', () => Feature.openPanel('suspend'));
+    $('#btn-feat-file-picker').addEventListener('click', () => Feature.openPanel('file-picker'));
+    $('#btn-feat-permission').addEventListener('click', () => Feature.openPanel('permission'));
+    $('#btn-ss-close').addEventListener('click', () => Feature.closePanel());
+    $('#btn-ss-save').addEventListener('click', () => Feature.sessionSave());
+    $('#btn-ss-restore').addEventListener('click', () => Feature.sessionRestore());
+    $('#btn-ss-clear').addEventListener('click', () => Feature.sessionClear());
+    $('#btn-su-close').addEventListener('click', () => Feature.closePanel());
+    $('#btn-su-suspend').addEventListener('click', () => Feature.suspendWorkspace());
+    $('#su-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-ws]');
+      if (btn) Feature.resumeWorkspace(btn.dataset.ws);
+    });
+    $('#btn-fp-close').addEventListener('click', () => Feature.closePanel());
+    $('#fp-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.fp-accept, .fp-dismiss');
+      if (!btn) return;
+      if (btn.classList.contains('fp-accept')) Feature.filePickerAccept(btn.dataset.id);
+      else Feature.filePickerDismiss(btn.dataset.id);
+    });
+    $('#btn-pr-close').addEventListener('click', () => Feature.closePanel());
+    $('#pr-set').addEventListener('click', () => Feature.permissionSet());
+
+    // Omnibox suggestions
+    urlbar.addEventListener('input', (e) => Feature.suggestFetch(e.target.value));
+    $('#suggest-list').addEventListener('click', (e) => {
+      const item = e.target.closest('.suggest-item');
+      if (item) Feature.suggestSelect(item);
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (!$('#suggest-list').hidden && !e.target.closest('#urlbar,#suggest-list')) Feature.suggestClose();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') Feature.suggestClose();
+    });
+
+    window.cross = { Spaces, Tabs, SplitTree, Shortcuts, Engine, applyAccent, Feature };
   }
   init();
 })();
