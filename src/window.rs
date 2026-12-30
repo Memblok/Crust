@@ -374,13 +374,16 @@ mod imp {
             let mut store: *mut c_void = std::ptr::null_mut();
             let got = SHGetPropertyStoreForWindow(hwnd, &IID_IPROPERTYSTORE, &mut store);
             if got >= 0 && !store.is_null() {
-                set_prop(store, PKEY_APP_ID, AUMID);
+                // Relaunch properties must exist before the explicit AppUserModelID:
+                // setting the ID triggers the taskbar refresh and the shell then
+                // reads these values when the user pins Cross.
                 if let Ok(exe) = std::env::current_exe() {
                     let path = exe.to_string_lossy();
                     set_prop(store, PKEY_RELAUNCH_COMMAND, &format!("\"{path}\""));
                     set_prop(store, PKEY_RELAUNCH_ICON, &format!("{path},0"));
                 }
                 set_prop(store, PKEY_RELAUNCH_NAME, "Cross");
+                set_prop(store, PKEY_APP_ID, AUMID);
                 let vtable = *(store as *mut *const IPropertyStoreVtable);
                 ((*vtable).commit)(store);
                 ((*vtable).release)(store);
