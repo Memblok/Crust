@@ -54,7 +54,7 @@ mode. `--url` (or `cross open`) opens only that one URL.
 | `src/features.rs` | URL/search resolution and local tab/workspace state bookkeeping |
 | `src/library.rs` | JSON-backed history, bookmarks, downloads, tab pin/mute flags, session snapshots, suspended workspaces and permission rules |
 | `cross-shell.html` | Browser UI, compiled into `cross.exe` with `include_str!` |
-| `assets/cross.ico` | Windows icon embedded by `build.rs` |
+| `assets/cross.ico`, `assets/cross-256.png` | Multi-resolution Windows icon (16 to 256 px) embedded by `build.rs` and its 256 px preview |
 
 Data lives in `%LOCALAPPDATA%\cross\`:
 

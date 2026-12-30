@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Cross — browser shell</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns%3D%22http://www.w3.org/2000/svg%22 viewBox%3D%220 0 32 32%22%3E%3Crect width%3D%2232%22 height%3D%2232%22 fill%3D%22%230c0c0d%22 rx%3D%228%22/%3E%3Ccircle cx%3D%2216%22 cy%3D%2216%22 r%3D%2211%22 fill%3D%22%23e6a574%22/%3E%3Cpath d%3D%22M8 16a8 8 0 0 1 8-8%22 fill%3D%22none%22 stroke%3D%22rgba(255%2C255%2C255%2C0.55)%22 stroke-width%3D%222.2%22 stroke-linecap%3D%22round%22/%3E%3Cpath d%3D%22M24 16a8 8 0 0 1-8 8%22 fill%3D%22none%22 stroke%3D%22rgba(255%2C255%2C255%2C0.4)%22 stroke-width%3D%222.2%22 stroke-linecap%3D%22round%22/%3E%3C/svg%3E">
 <style>
 /* Cross — browser shell
    Character: calm, exact, a little warm.
@@ -1823,6 +1824,10 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     const title = tab && tab.querySelector('.tab-title');
     return title ? title.textContent : '';
   }
+  function updateTitle(tab) {
+    const t = titleOf(tab) || 'Cross — browser shell';
+    if (document.title !== t) document.title = t;
+  }
 
   function faviconLetter(value) {
     const raw = String(value || '').trim();
@@ -2026,6 +2031,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
       }
       Spaces.activeTab[Spaces.active] = tab.dataset.tab;
       $('#status-text').textContent = titleOf(tab);
+      updateTitle(tab);
       SplitTree.render();
       updateTabsEmpty();
       updateStripFade();
