@@ -1,6 +1,10 @@
 //! cross - a Rust browser shell hosted in an installed Gecko browser.
 //! Pages render in a headless Gecko engine; the shell runs in a chrome-hidden Gecko window.
 
+// Release builds use the Windows GUI subsystem so double-clicking cross.exe does
+// not flash a console window. CLI invocations attach to the parent console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod engine;
 mod features;
 mod library;
@@ -55,6 +59,65 @@ fn workspaces_path() -> PathBuf {
     data_dir().join("workspaces.json")
 }
 
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console() {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(std_handle: u32) -> Handle;
+        fn SetStdHandle(std_handle: u32, handle: Handle) -> i32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *mut c_void,
+            disposition: u32,
+            flags: u32,
+            template: Handle,
+        ) -> Handle;
+    }
+
+    unsafe fn open_console(name: &str, access: u32) -> Handle {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        CreateFileW(
+            wide.as_ptr(),
+            access,
+            3, // FILE_SHARE_READ | FILE_SHARE_WRITE
+            std::ptr::null_mut(),
+            3, // OPEN_EXISTING
+            0,
+            std::ptr::null_mut(),
+        )
+    }
+
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        // Redirected/piped output already has a valid handle; keep it.
+        if !out.is_null() && out as isize != -1 {
+            return;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        let out_handle = open_console("CONOUT$", 0x4000_0000); // GENERIC_WRITE
+        if !out_handle.is_null() && out_handle as isize != -1 {
+            SetStdHandle(STD_OUTPUT_HANDLE, out_handle);
+            SetStdHandle(STD_ERROR_HANDLE, out_handle);
+        }
+        let in_handle = open_console("CONIN$", 0x8000_0000); // GENERIC_READ
+        if !in_handle.is_null() && in_handle as isize != -1 {
+            SetStdHandle(STD_INPUT_HANDLE, in_handle);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Double-click / no args: open the Gecko-hosted cross shell.
@@ -66,6 +129,10 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    #[cfg(all(windows, not(debug_assertions)))]
+    unsafe {
+        attach_parent_console();
     }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -608,8 +675,10 @@ fn launch_gui(start: StartTarget) -> Result<(), String> {
     }
     // Firefox can open extra startup tabs after our first tree read. Keep only
     // the window hosting the cross shell.
+    server.enforce_host_identity();
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(250));
+        server.enforce_host_identity();
         if let Ok(targets) = host_client.get_tree() {
             for extra in targets.iter().filter(|t| t.id != shell_context) {
                 let _ = host_client.close_tab(&extra.id);
@@ -620,6 +689,8 @@ fn launch_gui(start: StartTarget) -> Result<(), String> {
     // Keep the host BiDi session alive and exit cross when the window closes.
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        // Firefox refreshes the native title and icon on navigation; own them.
+        server.enforce_host_identity();
         if let Err(e) = host_client.get_tree() {
             eprintln!("cross: shell window closed ({e})");
             break;

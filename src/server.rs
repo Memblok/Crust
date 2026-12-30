@@ -37,6 +37,11 @@ impl ServerHandle {
         self.window.set_pid(pid);
     }
 
+    /// Re-apply Cross's icon, title and taskbar identity to the host window.
+    pub fn enforce_host_identity(&self) {
+        let _ = self.window.enforce_identity();
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }

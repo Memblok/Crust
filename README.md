@@ -26,6 +26,13 @@ flowchart LR
 3. A normal Mozilla Firefox window opens the local shell page. A separate
    profile (`%LOCALAPPDATA%\cross\gecko-shell-profile`) with `userChrome.css`
    hides Firefox's toolbars and sidebars so only the cross shell is visible.
+   `cross` then owns that window's desktop identity: it applies the embedded
+   `assets/cross.ico` as the big and small window icon, keeps the window title
+   set to `Cross`, and tags the window with the `Cross.Browser` AppUserModelID
+   plus relaunch command/icon/name so the taskbar and jump list present Cross
+   rather than Firefox. Release builds use the Windows GUI subsystem, so
+   double-clicking `cross.exe` starts without a console window; CLI commands
+   attach to the parent console for output.
 
 The shell paints the active engine tab as a polled screenshot and forwards
 pointer, wheel and keyboard input to the headless engine. Tabs are owned by
@@ -42,6 +49,7 @@ mode. `--url` (or `cross open`) opens only that one URL.
 | `src/main.rs` | CLI, Gecko binary lookup, engine and hidden-chrome host launch, profile setup |
 | `src/engine.rs` | WebDriver BiDi client, reconnecting `EngineLink`, headless `GeckoEngine` launcher and prefs |
 | `src/server.rs` | Local HTTP server, request guard, shell bridge and tab/navigation/input routes |
+| `src/window.rs` | Host window controls and Cross icon, title and taskbar identity |
 | `src/settings.rs` | Typed settings, TOML load/save, validated `set` |
 | `src/features.rs` | URL/search resolution and local tab/workspace state bookkeeping |
 | `src/library.rs` | JSON-backed history, bookmarks, downloads, tab pin/mute flags, session snapshots, suspended workspaces and permission rules |
@@ -202,8 +210,10 @@ npm test -- --reporter=line
   Auto-detection covers common Windows install paths; otherwise set
   `engine_path`.
 - Two Firefox processes run: a normal host window with hidden Firefox chrome
-  and a headless content engine. The host window's OS title still ends in
-  `— Mozilla Firefox`.
+  and a headless content engine. The host window keeps its Cross icon, title
+  and taskbar identity; Firefox internals still exist in Task Manager and
+  crash/update surfaces, and cross re-applies the title and icon on a one
+  second loop because Firefox can reset them on navigation.
 - Pages are polled screenshots, not a native compositor. Display latency is
   about one frame poll (~600 ms); video, animation and smooth scrolling are
   not real-time.
