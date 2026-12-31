@@ -628,6 +628,7 @@ button { -webkit-tap-highlight-color: transparent; }
   text-wrap: balance;
 }
 .start-lede { margin: 0 0 28px; max-width: 420px; font-size: 14px; line-height: 1.62; color: var(--color-text-secondary); }
+.start-mark { width: 48px; height: 48px; margin: 0 auto 16px; display: block; }
 .quick-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 0; padding: 0; border: 0; }
 .quick-link {
   height: 32px;
@@ -1340,7 +1341,10 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
         <div class="strip-fade top" aria-hidden="true"></div>
         <div class="strip-fade bottom" aria-hidden="true"></div>
       </div>
-      <div id="tabs-empty" class="tabs-empty" hidden>No tabs in this workspace.<br><span>Press Ctrl T to open one.</span></div>
+      <div id="tabs-empty" class="tabs-empty" hidden>
+        <svg class="tabs-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#0c0c0d" rx="8"/><circle cx="16" cy="16" r="11" fill="#e6a574"/><path d="M8 16a8 8 0 0 1 8-8" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="2.2" stroke-linecap="round"/><path d="M24 16a8 8 0 0 1-8 8" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="2.2" stroke-linecap="round"/></svg>
+        No tabs in this workspace.<br><span>Press Ctrl T to open one.</span>
+      </div>
       <button class="new-tab-btn" id="btn-new-tab" type="button">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         <span>New tab</span>
@@ -1414,6 +1418,7 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
       <div id="page-empty">
         <div class="start-inner">
           <div class="start-copy">
+            <svg class="start-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#0c0c0d" rx="8"/><circle cx="16" cy="16" r="11" fill="#e6a574"/><path d="M8 16a8 8 0 0 1 8-8" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="2.2" stroke-linecap="round"/><path d="M24 16a8 8 0 0 1-8 8" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="2.2" stroke-linecap="round"/></svg>
             <p class="start-kicker"><span class="kicker-line" aria-hidden="true"></span>Start page</p>
             <h1>Tabs, kept in their place</h1>
             <p class="start-lede">Cross is a quiet browser shell around the Gecko engine. Enter an address above, or pick a workspace and let it wait.</p>

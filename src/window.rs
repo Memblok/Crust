@@ -10,6 +10,9 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// Windows AppUserModelID shared by the host window and the Start Menu shortcut.
+pub(crate) const CROSS_AUMID: &str = "Cross.Browser";
+
 pub struct HostWindow {
     pid: AtomicU32,
 }
@@ -138,7 +141,7 @@ mod imp {
     const PKEY_RELAUNCH_ICON: u32 = 3;
     const PKEY_RELAUNCH_NAME: u32 = 4;
     const PKEY_APP_ID: u32 = 5;
-    const AUMID: &str = "Cross.Browser";
+    const AUMID: &str = super::CROSS_AUMID;
 
     #[repr(C)]
     struct ProcessEntry32W {

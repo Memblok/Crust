@@ -30,9 +30,13 @@ flowchart LR
    `assets/cross.ico` as the big and small window icon, keeps the window title
    set to `Cross`, and tags the window with the `Cross.Browser` AppUserModelID
    plus relaunch command/icon/name so the taskbar and jump list present Cross
-   rather than Firefox. Release builds use the Windows GUI subsystem, so
-   double-clicking `cross.exe` starts without a console window; CLI commands
-   attach to the parent console for output.
+   rather than Firefox. On startup `cross` also creates or refreshes a per-user
+   Start Menu shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Cross.lnk`)
+   pointing at `cross.exe` with the same `Cross.Browser` AppUserModelID and icon,
+   so Windows search, pinning and the jump list treat Cross as its own app.
+   Release builds use the Windows GUI subsystem, so double-clicking `cross.exe`
+   starts without a console window; CLI commands attach to the parent console
+   for output.
 
 The shell paints the active engine tab as a polled screenshot and forwards
 pointer, wheel and keyboard input to the headless engine. Tabs are owned by
@@ -50,6 +54,7 @@ mode. `--url` (or `cross open`) opens only that one URL.
 | `src/engine.rs` | WebDriver BiDi client, reconnecting `EngineLink`, headless `GeckoEngine` launcher and prefs |
 | `src/server.rs` | Local HTTP server, request guard, shell bridge and tab/navigation/input routes |
 | `src/window.rs` | Host window controls and Cross icon, title and taskbar identity |
+| `src/shortcut.rs` | Start Menu shortcut with the Cross AppUserModelID |
 | `src/settings.rs` | Typed settings, TOML load/save, validated `set` |
 | `src/features.rs` | URL/search resolution and local tab/workspace state bookkeeping |
 | `src/library.rs` | JSON-backed history, bookmarks, downloads, tab pin/mute flags, session snapshots, suspended workspaces and permission rules |
@@ -70,6 +75,7 @@ Data lives in `%LOCALAPPDATA%\cross\`:
 ```
 cross                                    hide-chrome Gecko window at home_url
 cross gui [--url <url or search text>]   hide-chrome Gecko window
+cross shortcut                           create or refresh the Start Menu shortcut
 cross open <url or search text>          record visit and open the GUI at that address
 cross settings show
 cross settings get <key>

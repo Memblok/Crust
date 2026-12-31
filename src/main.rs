@@ -11,6 +11,7 @@ mod library;
 mod privacy;
 mod server;
 mod settings;
+mod shortcut;
 mod window;
 
 use engine::{BiDiClient, Engine, GeckoEngine};
@@ -153,6 +154,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "session" => session_cmd(rest),
         "serve" => serve_cmd(rest),
         "gui" => gui_cmd(rest),
+        "shortcut" => shortcut_cmd(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -164,6 +166,7 @@ fn run(args: &[String]) -> Result<(), String> {
 const USAGE: &str = "usage:
   cross
   cross gui [--url <url or search>]
+  cross shortcut
   cross serve [--shell <path>] [--port <n>]
   cross settings show
   cross settings get <key>
@@ -550,7 +553,19 @@ fn connect_bidi(port: u16, timeout: Duration) -> Result<BiDiClient, String> {
     ))
 }
 
+fn shortcut_cmd(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err("usage: cross shortcut".to_string());
+    }
+    let path = shortcut::ensure_start_menu_shortcut()?;
+    println!("{}", path.display());
+    Ok(())
+}
+
 fn launch_gui(start: StartTarget) -> Result<(), String> {
+    // Best effort: keep a Start Menu shortcut with the Cross AppUserModelID so
+    // Windows pins and lists Cross under its own icon instead of Firefox.
+    let _ = shortcut::ensure_start_menu_shortcut();
     let settings = Settings::load(&settings_path());
     let binary = resolve_gecko_binary(&settings)?;
     let engine_port = settings.remote_debugging_port;
