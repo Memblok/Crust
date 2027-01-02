@@ -30,7 +30,12 @@ flowchart LR
    `assets/cross.ico` as the big and small window icon, keeps the window title
    set to `Cross`, and tags the window with the `Cross.Browser` AppUserModelID
    plus relaunch command/icon/name so the taskbar and jump list present Cross
-   rather than Firefox. On startup `cross` also creates or refreshes a per-user
+   rather than Firefox. Branding starts right after the Firefox host process is
+   spawned, so the window gets the Cross icon and title within about 150 ms of
+   its first frame, and setting the AppUserModelID recreates the taskbar button
+   so Windows regroups it under Cross. The shell keeps `document.title` fixed
+   to `Cross` so page and tab changes do not push Firefox titles into the
+   taskbar. On startup `cross` also creates or refreshes a per-user
    Start Menu shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Cross.lnk`)
    pointing at `cross.exe` with the same `Cross.Browser` AppUserModelID and icon,
    so Windows search, pinning and the jump list treat Cross as its own app.
@@ -218,8 +223,8 @@ npm test -- --reporter=line
 - Two Firefox processes run: a normal host window with hidden Firefox chrome
   and a headless content engine. The host window keeps its Cross icon, title
   and taskbar identity; Firefox internals still exist in Task Manager and
-  crash/update surfaces, and cross re-applies the title and icon on a one
-  second loop because Firefox can reset them on navigation.
+  crash/update surfaces, and cross runs a light branding loop every 150 ms
+  because Firefox can reset the title and icon on navigation.
 - Pages are polled screenshots, not a native compositor. Display latency is
   about one frame poll (~600 ms); video, animation and smooth scrolling are
   not real-time.
