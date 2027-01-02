@@ -20,6 +20,8 @@ use settings::Settings;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const EMBEDDED_SHELL: &str = include_str!("../cross-shell.html");
@@ -661,6 +663,17 @@ fn launch_gui(start: StartTarget) -> Result<(), String> {
         }
     };
     server.set_host_pid(host.id());
+    // Brand the window from its first frame: start before waiting on BiDi so
+    // the taskbar never shows the default Firefox button during startup.
+    let host_window = server.host_window();
+    let brand_stop = Arc::new(AtomicBool::new(false));
+    let brand_stop_thread = Arc::clone(&brand_stop);
+    let brander = std::thread::spawn(move || {
+        while !brand_stop_thread.load(Ordering::Relaxed) {
+            let _ = host_window.enforce_identity();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    });
 
     let mut host_client = match connect_bidi(host_port, Duration::from_secs(20)) {
         Ok(client) => client,
@@ -704,13 +717,14 @@ fn launch_gui(start: StartTarget) -> Result<(), String> {
     // Keep the host BiDi session alive and exit cross when the window closes.
     loop {
         std::thread::sleep(Duration::from_secs(1));
-        // Firefox refreshes the native title and icon on navigation; own them.
-        server.enforce_host_identity();
+        // The branding thread re-applies icon and title while we watch the session.
         if let Err(e) = host_client.get_tree() {
             eprintln!("cross: shell window closed ({e})");
             break;
         }
     }
+    brand_stop.store(true, Ordering::Relaxed);
+    let _ = brander.join();
     // Quit path (shell close button or OS window X): snapshot live engine tabs
     // before shutting the engine down so the next launch can restore them.
     if let Err(e) = server.snapshot_session(&data_dir().join("session.json")) {

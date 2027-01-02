@@ -1830,8 +1830,10 @@ html.theme-shifting { transition: background 4500ms cubic-bezier(0.22, 1, 0.36, 
     return title ? title.textContent : '';
   }
   function updateTitle(tab) {
-    const t = titleOf(tab) || 'Cross — browser shell';
-    if (document.title !== t) document.title = t;
+    // The native window belongs to Cross, so keep its title fixed; tab titles
+    // live in the shell tab strip. Updating document.title would make Firefox
+    // rewrite the OS window title and leak its branding into the taskbar.
+    if (document.title !== 'Cross') document.title = 'Cross';
   }
 
   function faviconLetter(value) {

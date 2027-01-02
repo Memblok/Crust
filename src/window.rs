@@ -8,40 +8,43 @@
 //! taskbar AppUserModelID. Gecko keeps rendering the page, while Windows shows
 //! Cross as the application.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
 /// Windows AppUserModelID shared by the host window and the Start Menu shortcut.
 pub(crate) const CROSS_AUMID: &str = "Cross.Browser";
 
 pub struct HostWindow {
     pid: AtomicU32,
+    hwnd: AtomicIsize,
 }
 
 impl HostWindow {
     pub fn new() -> Self {
         Self {
             pid: AtomicU32::new(0),
+            hwnd: AtomicIsize::new(0),
         }
     }
 
     /// Attach the host Firefox process after it has been spawned.
     pub fn set_pid(&self, pid: u32) {
         self.pid.store(pid, Ordering::Relaxed);
+        self.hwnd.store(0, Ordering::Relaxed);
     }
 
     /// Re-apply the Cross icon, title and taskbar identity to the host window.
     /// Firefox may reset its title or icon while navigating, so callers run
     /// this again on the host supervision loop.
     pub fn enforce_identity(&self) -> Result<(), String> {
-        imp::enforce_identity(self.pid.load(Ordering::Relaxed))
+        imp::enforce_identity(self.pid.load(Ordering::Relaxed), &self.hwnd)
     }
 
     pub fn minimize(&self) -> Result<(), String> {
-        imp::minimize(self.pid.load(Ordering::Relaxed))
+        imp::minimize(self.pid.load(Ordering::Relaxed), &self.hwnd)
     }
 
     pub fn close(&self) -> Result<(), String> {
-        imp::close(self.pid.load(Ordering::Relaxed))
+        imp::close(self.pid.load(Ordering::Relaxed), &self.hwnd)
     }
 }
 
@@ -63,6 +66,7 @@ mod imp {
     const SW_MINIMIZE: i32 = 6;
     const WM_CLOSE: u32 = 0x0010;
     const WM_SETICON: u32 = 0x0080;
+    const WM_GETICON: u32 = 0x007F;
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     const IMAGE_ICON: u32 = 1;
@@ -142,6 +146,31 @@ mod imp {
     const PKEY_RELAUNCH_NAME: u32 = 4;
     const PKEY_APP_ID: u32 = 5;
     const AUMID: &str = super::CROSS_AUMID;
+    const CLSID_TASKBARLIST: Guid = Guid {
+        data1: 0x56FD_F344,
+        data2: 0xFD6D,
+        data3: 0x11D0,
+        data4: [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
+    };
+    const IID_ITASKBARLIST: Guid = Guid {
+        data1: 0x56FD_F342,
+        data2: 0xFD6D,
+        data3: 0x11D0,
+        data4: [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
+    };
+
+    #[repr(C)]
+    struct ITaskbarListVtable {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        hr_init: unsafe extern "system" fn(*mut c_void) -> i32,
+        add_tab: unsafe extern "system" fn(*mut c_void, Hwnd) -> i32,
+        delete_tab: unsafe extern "system" fn(*mut c_void, Hwnd) -> i32,
+        activate_tab: unsafe extern "system" fn(*mut c_void, Hwnd) -> i32,
+        set_active_alt: unsafe extern "system" fn(*mut c_void, Hwnd, Hwnd) -> i32,
+    }
 
     #[repr(C)]
     struct ProcessEntry32W {
@@ -167,6 +196,7 @@ mod imp {
         fn IsWindowVisible(hWnd: Hwnd) -> Bool;
         fn GetWindowTextLengthW(hWnd: Hwnd) -> i32;
         fn GetWindowTextW(hWnd: Hwnd, lpString: *mut u16, nMaxCount: i32) -> i32;
+        fn IsWindow(hWnd: Hwnd) -> Bool;
         fn SetWindowTextW(hWnd: Hwnd, lpString: *const u16) -> Bool;
         fn LoadImageW(
             hInst: Handle,
@@ -210,6 +240,13 @@ mod imp {
     extern "system" {
         fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
         fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            pUnkOuter: *mut c_void,
+            dwClsContext: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
     }
 
     struct Search {
@@ -293,8 +330,27 @@ mod imp {
         search.hwnd as Hwnd
     }
 
-    fn require_window(pid: u32) -> Result<Hwnd, String> {
+    /// Reuse the last host handle while it is still valid so the fast startup
+    /// branding loop does not enumerate every process on each pass.
+    fn window_for_pid_cached(pid: u32, cache: &AtomicIsize) -> Hwnd {
+        let cached = cache.load(AtomicOrdering::Relaxed) as Hwnd;
+        if !cached.is_null() && unsafe { IsWindow(cached) } != 0 {
+            return cached;
+        }
         let hwnd = window_for_pid(pid);
+        if hwnd.is_null() {
+            cache.store(0, AtomicOrdering::Relaxed);
+        } else {
+            cache.store(hwnd as isize, AtomicOrdering::Relaxed);
+        }
+        hwnd
+    }
+
+    fn require_window(pid: u32, cache: &AtomicIsize) -> Result<Hwnd, String> {
+        if pid == 0 {
+            return Err("Cross window not found".to_string());
+        }
+        let hwnd = window_for_pid_cached(pid, cache);
         if hwnd.is_null() {
             Err("Cross window not found".to_string())
         } else {
@@ -391,6 +447,25 @@ mod imp {
                 ((*vtable).commit)(store);
                 ((*vtable).release)(store);
             }
+            // Re-create the taskbar button so Windows drops Firefox's cached
+            // group and reads the Cross relaunch properties written above.
+            let mut taskbar: *mut c_void = std::ptr::null_mut();
+            if CoCreateInstance(
+                &CLSID_TASKBARLIST,
+                std::ptr::null_mut(),
+                23, // CLSCTX_ALL
+                &IID_ITASKBARLIST,
+                &mut taskbar,
+            ) >= 0
+                && !taskbar.is_null()
+            {
+                let vt = *(taskbar as *mut *const ITaskbarListVtable);
+                if ((*vt).hr_init)(taskbar) >= 0 {
+                    ((*vt).delete_tab)(taskbar, hwnd);
+                    ((*vt).add_tab)(taskbar, hwnd);
+                }
+                ((*vt).release)(taskbar);
+            }
             if initialized {
                 CoUninitialize();
             }
@@ -399,8 +474,8 @@ mod imp {
 
     /// Own the host window's icon, title and taskbar identity. Firefox resets
     /// the title when the page title changes, so this stays idempotent.
-    pub fn enforce_identity(pid: u32) -> Result<(), String> {
-        let hwnd = require_window(pid)?;
+    pub fn enforce_identity(pid: u32, cache: &AtomicIsize) -> Result<(), String> {
+        let hwnd = require_window(pid, cache)?;
         unsafe {
             let mut title = [0u16; 32];
             let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
@@ -412,27 +487,53 @@ mod imp {
             let big = icon_handle(&BIG_ICON, SM_CXICON);
             let small = icon_handle(&SMALL_ICON, SM_CXSMICON);
             let mut result = 0usize;
+            let mut current;
+            // Only send WM_SETICON when Firefox has swapped our icon back.
             if !big.is_null() {
+                current = 0;
                 SendMessageTimeoutW(
                     hwnd,
-                    WM_SETICON,
+                    WM_GETICON,
                     ICON_BIG,
-                    big as isize,
+                    0,
                     SMTO_ABORTIFHUNG,
                     500,
-                    &mut result,
+                    &mut current,
                 );
+                if current != big as usize {
+                    SendMessageTimeoutW(
+                        hwnd,
+                        WM_SETICON,
+                        ICON_BIG,
+                        big as isize,
+                        SMTO_ABORTIFHUNG,
+                        500,
+                        &mut result,
+                    );
+                }
             }
             if !small.is_null() {
+                current = 0;
                 SendMessageTimeoutW(
                     hwnd,
-                    WM_SETICON,
+                    WM_GETICON,
                     ICON_SMALL,
-                    small as isize,
+                    0,
                     SMTO_ABORTIFHUNG,
                     500,
-                    &mut result,
+                    &mut current,
                 );
+                if current != small as usize {
+                    SendMessageTimeoutW(
+                        hwnd,
+                        WM_SETICON,
+                        ICON_SMALL,
+                        small as isize,
+                        SMTO_ABORTIFHUNG,
+                        500,
+                        &mut result,
+                    );
+                }
             }
         }
         let hwnd_key = hwnd as isize;
@@ -443,16 +544,16 @@ mod imp {
         Ok(())
     }
 
-    pub fn minimize(pid: u32) -> Result<(), String> {
-        let hwnd = require_window(pid)?;
+    pub fn minimize(pid: u32, cache: &AtomicIsize) -> Result<(), String> {
+        let hwnd = require_window(pid, cache)?;
         unsafe {
             ShowWindow(hwnd, SW_MINIMIZE);
         }
         Ok(())
     }
 
-    pub fn close(pid: u32) -> Result<(), String> {
-        let hwnd = require_window(pid)?;
+    pub fn close(pid: u32, cache: &AtomicIsize) -> Result<(), String> {
+        let hwnd = require_window(pid, cache)?;
         let sent = unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
         if sent == 0 {
             Err("cannot close Cross window".to_string())
@@ -464,15 +565,17 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn enforce_identity(_pid: u32) -> Result<(), String> {
+    use std::sync::atomic::AtomicIsize;
+
+    pub fn enforce_identity(_pid: u32, _cache: &AtomicIsize) -> Result<(), String> {
         Err("window identity is only available on Windows".to_string())
     }
 
-    pub fn minimize(_pid: u32) -> Result<(), String> {
+    pub fn minimize(_pid: u32, _cache: &AtomicIsize) -> Result<(), String> {
         Err("window controls are only available on Windows".to_string())
     }
 
-    pub fn close(_pid: u32) -> Result<(), String> {
+    pub fn close(_pid: u32, _cache: &AtomicIsize) -> Result<(), String> {
         Err("window controls are only available on Windows".to_string())
     }
 }

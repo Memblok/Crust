@@ -42,6 +42,11 @@ impl ServerHandle {
         let _ = self.window.enforce_identity();
     }
 
+    /// Shared host-window handle for the startup branding loop.
+    pub fn host_window(&self) -> Arc<HostWindow> {
+        Arc::clone(&self.window)
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
